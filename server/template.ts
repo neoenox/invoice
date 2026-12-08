@@ -1,0 +1,208 @@
+import { computeTotals, formatDateJa, formatMoney, formatQuantity, lineAmount } from '../shared/calc';
+import type { InvoiceInput, Settings } from '../shared/types';
+
+function esc(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+export function renderInvoiceHtml(invoice: InvoiceInput, settings: Settings): string {
+  const totals = computeTotals(invoice.lines);
+  const customer = invoice.customer;
+
+  const rows = invoice.lines.length
+    ? invoice.lines
+        .map((line, index) => {
+          const amount = lineAmount(line.quantity_milli, line.unit_price);
+          return `<tr>
+      <td class="c-no">${index + 1}</td>
+      <td class="c-name">${esc(line.name)}</td>
+      <td class="c-num">${formatQuantity(line.quantity_milli)}</td>
+      <td class="c-unit">${esc(line.unit)}</td>
+      <td class="c-num">${formatMoney(line.unit_price)}</td>
+      <td class="c-num strong">${formatMoney(amount)}</td>
+      <td class="c-rate">${line.tax_rate === 0 ? "非課税" : `${line.tax_rate}%`}</td>
+    </tr>`;
+        })
+        .join('\n')
+    : `<tr><td colspan="7" class="empty">明細が未入力です</td></tr>`;
+
+  const taxRows = totals.taxGroups
+    .filter((group) => group.rate > 0)
+    .map(
+      (group) =>
+        `<tr><th>消費税（${group.rate}%）</th><td>${formatMoney(group.tax)}</td></tr>`,
+    )
+    .join('');
+
+  const taxFreeRow = totals.taxGroups.some((group) => group.rate === 0)
+    ? `<tr><th>非課税対象</th><td>${formatMoney(totals.taxGroups.find((group) => group.rate === 0)!.base)}</td></tr>`
+    : '';
+
+  const logo = settings.logo_file ? `<img class="logo" src="/assets/${esc(settings.logo_file)}" alt="">` : '';
+  const hanko = settings.hanko_file ? `<img class="hanko" src="/assets/${esc(settings.hanko_file)}" alt="">` : '';
+
+  const fromLines = [
+    settings.address ? `<div>${esc(settings.address)}</div>` : '',
+    settings.tel ? `<div>TEL ${esc(settings.tel)}</div>` : '',
+    settings.email ? `<div>${esc(settings.email)}</div>` : '',
+  ].filter(Boolean);
+
+  const customerLines = [
+    customer.department ? `<div class="to-dept">${esc(customer.department)}</div>` : '',
+    customer.postal_code ? `<div class="to-addr">〒${esc(customer.postal_code)}</div>` : '',
+    customer.address ? `<div class="to-addr">${esc(customer.address)}</div>` : '',
+    customer.email ? `<div class="to-mail">${esc(customer.email)}</div>` : '',
+  ]
+    .filter(Boolean)
+    .join('\n      ');
+
+  return `<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>請求書 ${esc(invoice.number)}</title>
+<link rel="stylesheet" href="/fonts/noto.css">
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: #fff; }
+  body {
+    font-family: "Noto Sans JP", "Yu Gothic", "Meiryo", sans-serif;
+    color: #1a1f26;
+    font-size: 13px;
+    line-height: 1.55;
+    font-feature-settings: "tnum";
+  }
+  .invoice { padding: 0; }
+
+  .head { display: flex; justify-content: space-between; align-items: flex-start; gap: 24px; }
+  .title h1 { margin: 0; font-size: 32px; font-weight: 700; letter-spacing: 0.18em; line-height: 1.1; }
+  .title .en { font-size: 10px; letter-spacing: 0.3em; color: #7a828c; margin-top: 6px; }
+  .meta { border-collapse: collapse; font-size: 11.5px; margin-top: 4px; }
+  .meta th { text-align: left; font-weight: 400; color: #5c6673; padding: 2px 14px 2px 0; white-space: nowrap; }
+  .meta td { text-align: right; padding: 2px 0; white-space: nowrap; font-weight: 600; }
+
+  .parties { display: flex; justify-content: space-between; align-items: flex-start; gap: 28px; margin-top: 28px; }
+  .to { min-width: 0; flex: 1; }
+  .to-name { font-size: 20px; font-weight: 700; padding-bottom: 6px; border-bottom: 1px solid #1a1f26; display: inline-block; min-width: 60%; }
+  .to-name .honorific { font-size: 13px; font-weight: 400; margin-left: 10px; }
+  .to-dept { margin-top: 6px; font-size: 12.5px; }
+  .to-addr, .to-mail { font-size: 11.5px; color: #3d4652; margin-top: 2px; }
+
+  .from { width: 62mm; flex: none; font-size: 11px; color: #3d4652; position: relative; padding-right: 2px; }
+  .from .logo { max-height: 44px; max-width: 100%; display: block; margin-bottom: 6px; }
+  .from-name { font-size: 14px; font-weight: 700; color: #1a1f26; margin-bottom: 4px; }
+  .from .reg { margin-top: 3px; }
+  .from .hanko { position: absolute; right: 0; top: 34px; width: 58px; height: 58px; object-fit: contain; opacity: 0.9; }
+
+  .amount { display: flex; align-items: baseline; gap: 16px; margin-top: 24px; padding: 12px 18px; background: #f3f5f8; border-top: 2px solid #1a1f26; border-bottom: 1px solid #c9cfd8; }
+  .amount .label { font-size: 12px; color: #3d4652; letter-spacing: 0.08em; }
+  .amount .value { font-size: 30px; font-weight: 700; letter-spacing: 0.02em; }
+  .amount .taxnote { font-size: 11px; color: #5c6673; }
+
+  table.lines { width: 100%; border-collapse: collapse; margin-top: 20px; font-size: 12px; }
+  table.lines thead { display: table-header-group; }
+  table.lines th { background: #eef1f5; border-bottom: 1.5px solid #1a1f26; text-align: left; padding: 7px 8px; font-weight: 600; font-size: 11px; white-space: nowrap; }
+  table.lines td { border-bottom: 1px solid #dde1e7; padding: 7px 8px; vertical-align: top; }
+  table.lines tr { break-inside: avoid; }
+  table.lines tbody tr:nth-child(even) td { background: #fafbfc; }
+  .c-no { width: 8mm; text-align: right; color: #7a828c; }
+  .c-name { width: auto; }
+  .c-num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .c-unit { width: 14mm; text-align: center; color: #3d4652; }
+  .c-rate { width: 16mm; text-align: center; color: #3d4652; }
+  .c-name, .c-unit { word-break: break-word; }
+  .strong { font-weight: 600; }
+  td.empty { text-align: center; color: #8a929c; padding: 18px; }
+
+  .bottom { display: table; width: 100%; border-spacing: 0; margin-top: 18px; break-inside: avoid; }
+  .side { display: table-cell; vertical-align: top; padding-right: 20px; }
+  .note { font-size: 11.5px; color: #3d4652; white-space: pre-wrap; }
+  .note .h { font-weight: 700; color: #1a1f26; margin-bottom: 4px; font-size: 11px; letter-spacing: 0.08em; }
+  .totals-cell { display: table-cell; width: 68mm; vertical-align: top; }
+  .totals { width: 100%; border-collapse: collapse; font-size: 12px; }
+  .totals th { text-align: left; font-weight: 400; color: #3d4652; padding: 5px 10px; }
+  .totals td { text-align: right; padding: 5px 10px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .totals tr + tr th, .totals tr + tr td { border-top: 1px solid #dde1e7; }
+  .totals .grand th, .totals .grand td { border-top: 2px solid #1a1f26; font-weight: 700; font-size: 15px; padding-top: 8px; padding-bottom: 8px; background: #f3f5f8; }
+
+  .bank { margin-top: 22px; padding-top: 10px; border-top: 1px solid #dde1e7; font-size: 11px; color: #3d4652; white-space: pre-wrap; break-inside: avoid; }
+  .bank .h { font-weight: 700; color: #1a1f26; letter-spacing: 0.08em; }
+  .fine { margin-top: 8px; font-size: 9.5px; color: #8a929c; }
+  @media print { .invoice { -webkit-print-color-adjust: exact; print-color-adjust: exact; } }
+</style>
+</head>
+<body>
+<div class="invoice">
+  <div class="head">
+    <div class="title">
+      <h1>請求書</h1>
+      <div class="en">INVOICE</div>
+    </div>
+    <table class="meta">
+      <tr><th>請求書番号</th><td>${esc(invoice.number)}</td></tr>
+      <tr><th>発行日</th><td>${formatDateJa(invoice.issue_date)}</td></tr>
+      <tr><th>支払期限</th><td>${formatDateJa(invoice.due_date)}</td></tr>
+    </table>
+  </div>
+
+  <div class="parties">
+    <div class="to">
+      <div class="to-name">${esc(customer.name)}<span class="honorific">${esc(customer.honorific)}</span></div>
+      ${customerLines}
+    </div>
+    <div class="from">
+      ${logo}
+      <div class="from-name">${esc(settings.company_name)}</div>
+      ${fromLines.join('\n      ')}
+      ${settings.registration_no ? `<div class="reg">登録番号：${esc(settings.registration_no)}</div>` : ''}
+      ${hanko}
+    </div>
+  </div>
+
+  <div class="amount">
+    <span class="label">ご請求金額</span>
+    <span class="value">¥${formatMoney(totals.total)}</span>
+    <span class="taxnote">（税込）</span>
+  </div>
+
+  <table class="lines">
+    <thead>
+      <tr>
+        <th class="c-no">No.</th>
+        <th class="c-name">品目</th>
+        <th class="c-num">数量</th>
+        <th class="c-unit">単位</th>
+        <th class="c-num">単価</th>
+        <th class="c-num">金額</th>
+        <th class="c-rate">税率</th>
+      </tr>
+    </thead>
+    <tbody>
+    ${rows}
+    </tbody>
+  </table>
+
+  <div class="bottom">
+    <div class="side">
+      <div class="note">${invoice.note ? `<div class="h">備考</div>${esc(invoice.note)}` : ''}</div>
+      ${settings.bank_info ? `<div class="bank"><div class="h">お振込先</div>${esc(settings.bank_info)}</div>` : ''}
+      ${totals.taxTotal > 0 ? '<div class="fine">※ 消費税は税率ごとに対価額を合計し、1円未満を切り捨てております。</div>' : ''}
+    </div>
+    <div class="totals-cell">
+      <table class="totals">
+        <tr><th>小計（税抜）</th><td>¥${formatMoney(totals.subtotal)}</td></tr>
+        ${taxRows}
+        ${taxFreeRow}
+        <tr class="grand"><th>合計（税込）</th><td>¥${formatMoney(totals.total)}</td></tr>
+      </table>
+    </div>
+  </div>
+</div>
+</body>
+</html>`;
+}

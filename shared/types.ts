@@ -1,0 +1,77 @@
+import type { Totals } from './calc';
+
+export interface CustomerSnapshot {
+  name: string;
+  department: string;
+  honorific: string;
+  postal_code: string;
+  address: string;
+  email: string;
+}
+
+export interface Customer extends CustomerSnapshot {
+  id: number;
+  is_archived: number;
+  created_at: string;
+}
+
+export interface Item {
+  id: number;
+  name: string;
+  unit: string;
+  unit_price: number;
+  tax_rate: number;
+  is_archived: number;
+  created_at: string;
+}
+
+export interface Settings {
+  company_name: string;
+  address: string;
+  tel: string;
+  email: string;
+  registration_no: string;
+  bank_info: string;
+  default_note: string;
+  logo_file: string | null;
+  hanko_file: string | null;
+}
+
+export interface InvoiceLine {
+  id?: number;
+  item_id: number | null;
+  name: string;
+  quantity_milli: number;
+  unit: string;
+  unit_price: number;
+  tax_rate: number;
+}
+
+export interface InvoiceInput {
+  number: string;
+  issue_date: string;
+  due_date: string;
+  status: string;
+  customer: CustomerSnapshot;
+  note: string;
+  lines: InvoiceLine[];
+}
+
+export interface Invoice extends InvoiceInput {
+  id: number;
+  created_at: string;
+  updated_at: string;
+  totals: Totals;
+}
+
+export interface InvoiceSummary {
+  id: number;
+  number: string;
+  issue_date: string;
+  due_date: string;
+  status: string;
+  customer_name: string;
+  total: number;
+}
+
+export const HONORIFICS = ['御中', '様'] as const;

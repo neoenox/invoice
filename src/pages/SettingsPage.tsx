@@ -1,0 +1,217 @@
+import { useEffect, useState } from 'react';
+import type { Settings } from '../../shared/types';
+import { api } from '../api';
+
+type EditableKey = 'company_name' | 'address' | 'tel' | 'email' | 'registration_no' | 'bank_info' | 'default_note';
+
+export function SettingsPage() {
+  const [settings, setSettings] = useState<Settings | null>(null);
+  const [logoData, setLogoData] = useState<string | null>(null);
+  const [hankoData, setHankoData] = useState<string | null>(null);
+  const [logoCleared, setLogoCleared] = useState(false);
+  const [hankoCleared, setHankoCleared] = useState(false);
+  const [error, setError] = useState('');
+  const [message, setMessage] = useState('');
+
+  useEffect(() => {
+    api
+      .getSettings()
+      .then(setSettings)
+      .catch((cause: Error) => setError(cause.message));
+  }, []);
+
+  if (!settings) {
+    return (
+      <div className="page">
+        {error ? <p className="error">{error}</p> : <p className="muted">読み込み中…</p>}
+      </div>
+    );
+  }
+
+  const patch = (key: EditableKey, value: string) => setSettings({ ...settings, [key]: value });
+
+  const readImage = (file: File | undefined, target: 'logo' | 'hanko') => {
+    if (!file) return;
+    if (!/^image\/(png|jpeg)$/.test(file.type)) {
+      setError('PNGまたはJPEGの画像を選択してください');
+      return;
+    }
+    if (file.size > 4 * 1024 * 1024) {
+      setError('画像は4MB以下にしてください');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = String(reader.result);
+      if (target === 'logo') {
+        setLogoData(result);
+        setLogoCleared(false);
+      } else {
+        setHankoData(result);
+        setHankoCleared(false);
+      }
+      setError('');
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const save = async () => {
+    setError('');
+    setMessage('');
+    const body: Record<string, unknown> = {
+      company_name: settings.company_name,
+      address: settings.address,
+      tel: settings.tel,
+      email: settings.email,
+      registration_no: settings.registration_no,
+      bank_info: settings.bank_info,
+      default_note: settings.default_note,
+    };
+    if (logoData) body.logo_data_url = logoData;
+    else if (logoCleared) body.logo_data_url = null;
+    if (hankoData) body.hanko_data_url = hankoData;
+    else if (hankoCleared) body.hanko_data_url = null;
+
+    try {
+      const updated = await api.saveSettings(body);
+      setSettings(updated);
+      setLogoData(null);
+      setHankoData(null);
+      setLogoCleared(false);
+      setHankoCleared(false);
+      setMessage('設定を保存しました');
+    } catch (cause) {
+      setError((cause as Error).message);
+    }
+  };
+
+  const logoSrc = logoData ?? (!logoCleared && settings.logo_file ? `/assets/${settings.logo_file}` : null);
+  const hankoSrc = hankoData ?? (!hankoCleared && settings.hanko_file ? `/assets/${settings.hanko_file}` : null);
+
+  return (
+    <div className="page narrow">
+      <header className="page-head">
+        <div>
+          <h1>設定</h1>
+          <p className="muted">発行元の情報は請求書の右上に、振込先と備考は下部にそのまま印刷されます。</p>
+        </div>
+        <button className="btn btn-primary" onClick={save}>
+          保存
+        </button>
+      </header>
+
+      {error && <p className="error">{error}</p>}
+      {message && <p className="ok">{message}</p>}
+
+      <section className="section">
+        <h2>発行元</h2>
+        <div className="form-row">
+          <label className="field grow">
+            <span>会社名・氏名 *</span>
+            <input
+              className="input"
+              value={settings.company_name}
+              onChange={(event) => patch('company_name', event.target.value)}
+            />
+          </label>
+          <label className="field" style={{ width: 200 }}>
+            <span>登録番号（インボイス）</span>
+            <input
+              className="input"
+              placeholder="T1234567890123"
+              value={settings.registration_no}
+              onChange={(event) => patch('registration_no', event.target.value)}
+            />
+          </label>
+        </div>
+        <label className="field">
+          <span>住所</span>
+          <input className="input" value={settings.address} onChange={(event) => patch('address', event.target.value)} />
+        </label>
+        <div className="form-row">
+          <label className="field grow">
+            <span>電話</span>
+            <input className="input" value={settings.tel} onChange={(event) => patch('tel', event.target.value)} />
+          </label>
+          <label className="field grow">
+            <span>メール</span>
+            <input className="input" value={settings.email} onChange={(event) => patch('email', event.target.value)} />
+          </label>
+        </div>
+        <p className="hint">登録番号を空にすると、請求書に登録番号を表示しません。</p>
+      </section>
+
+      <section className="section">
+        <h2>ロゴ・印影</h2>
+        <div className="form-row">
+          <div className="field grow">
+            <span>ロゴ（PNG/JPEG、任意）</span>
+            <div className="asset-row">
+              {logoSrc ? <img className="asset-preview" src={logoSrc} alt="ロゴ" /> : <div className="asset-empty">未設定</div>}
+              <input
+                type="file"
+                accept="image/png,image/jpeg"
+                onChange={(event) => readImage(event.target.files?.[0], 'logo')}
+              />
+              {logoSrc && (
+                <button
+                  className="btn btn-small"
+                  onClick={() => {
+                    setLogoData(null);
+                    setLogoCleared(true);
+                  }}
+                >
+                  削除
+                </button>
+              )}
+            </div>
+          </div>
+          <div className="field grow">
+            <span>印影（透過PNG推奨）</span>
+            <div className="asset-row">
+              {hankoSrc ? <img className="asset-preview" src={hankoSrc} alt="印影" /> : <div className="asset-empty">未設定</div>}
+              <input
+                type="file"
+                accept="image/png,image/jpeg"
+                onChange={(event) => readImage(event.target.files?.[0], 'hanko')}
+              />
+              {hankoSrc && (
+                <button
+                  className="btn btn-small"
+                  onClick={() => {
+                    setHankoData(null);
+                    setHankoCleared(true);
+                  }}
+                >
+                  削除
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section className="section">
+        <h2>振込先・備考</h2>
+        <label className="field">
+          <span>振込先</span>
+          <textarea
+            className="input textarea"
+            rows={2}
+            value={settings.bank_info}
+            onChange={(event) => patch('bank_info', event.target.value)}
+          />
+        </label>
+        <label className="field">
+          <span>備考の初期値（新しい請求書に自動で入ります）</span>
+          <textarea
+            className="input textarea"
+            rows={3}
+            value={settings.default_note}
+            onChange={(event) => patch('default_note', event.target.value)}
+          />
+        </label>
+      </section>
+    </div>
+  );
+}

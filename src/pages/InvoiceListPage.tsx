@@ -1,0 +1,146 @@
+import { useEffect, useState } from 'react';
+import { formatDateJa, formatMoney } from '../../shared/calc';
+import type { InvoiceSummary } from '../../shared/types';
+import { api } from '../api';
+import { downloadBlob } from '../download';
+
+export function InvoiceListPage({ go }: { go: (hash: string) => void }) {
+  const [rows, setRows] = useState<InvoiceSummary[]>([]);
+  const [query, setQuery] = useState('');
+  const [status, setStatus] = useState('');
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      api
+        .listInvoices(query.trim(), status)
+        .then((data) => {
+          if (!cancelled) {
+            setRows(data);
+            setError('');
+          }
+        })
+        .catch((cause: Error) => !cancelled && setError(cause.message))
+        .finally(() => !cancelled && setLoading(false));
+    }, 150);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [query, status]);
+
+  const duplicate = async (id: number) => {
+    try {
+      const copy = await api.duplicateInvoice(id);
+      go(`#/invoices/${copy.id}`);
+    } catch (cause) {
+      setError((cause as Error).message);
+    }
+  };
+
+  const remove = async (row: InvoiceSummary) => {
+    if (!window.confirm(`請求書 ${row.number}（${row.customer_name || '宛名なし'}）を削除しますか？`)) return;
+    try {
+      await api.deleteInvoice(row.id);
+      setRows((current) => current.filter((item) => item.id !== row.id));
+    } catch (cause) {
+      setError((cause as Error).message);
+    }
+  };
+
+  const download = async (row: InvoiceSummary) => {
+    try {
+      const { blob, filename } = await api.downloadPdf(row.id);
+      downloadBlob(blob, filename);
+      setRows((current) =>
+        current.map((item) => (item.id === row.id ? { ...item, status: 'issued' } : item)),
+      );
+    } catch (cause) {
+      setError((cause as Error).message);
+    }
+  };
+
+  return (
+    <div className="page">
+      <header className="page-head">
+        <div>
+          <h1>請求書</h1>
+          <p className="muted">{rows.length} 件</p>
+        </div>
+        <button className="btn btn-primary" onClick={() => go('#/invoices/new')}>
+          ＋ 新規作成
+        </button>
+      </header>
+
+      <div className="toolbar">
+        <input
+          className="input search"
+          placeholder="請求書番号・顧客名で検索"
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+        />
+        <select className="input" value={status} onChange={(event) => setStatus(event.target.value)}>
+          <option value="">すべて</option>
+          <option value="draft">下書き</option>
+          <option value="issued">発行済み</option>
+        </select>
+      </div>
+
+      {error && <p className="error">{error}</p>}
+
+      <table className="table">
+        <thead>
+          <tr>
+            <th>請求書番号</th>
+            <th>顧客</th>
+            <th>発行日</th>
+            <th>支払期限</th>
+            <th className="num">金額（税込）</th>
+            <th>状態</th>
+            <th className="actions">操作</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row) => (
+            <tr key={row.id}>
+              <td>
+                <a className="link" href={`#/invoices/${row.id}`}>
+                  {row.number}
+                </a>
+              </td>
+              <td>{row.customer_name || <span className="muted">（宛名なし）</span>}</td>
+              <td>{formatDateJa(row.issue_date)}</td>
+              <td>{formatDateJa(row.due_date)}</td>
+              <td className="num">¥{formatMoney(row.total)}</td>
+              <td>
+                <span className={row.status === 'issued' ? 'badge badge-issued' : 'badge'}>
+                  {row.status === 'issued' ? '発行済み' : '下書き'}
+                </span>
+              </td>
+              <td className="actions">
+                <button className="btn btn-small" onClick={() => download(row)}>
+                  PDF
+                </button>
+                <button className="btn btn-small" onClick={() => duplicate(row.id)}>
+                  複製
+                </button>
+                <button className="btn btn-small btn-danger" onClick={() => remove(row)}>
+                  削除
+                </button>
+              </td>
+            </tr>
+          ))}
+          {!rows.length && !loading && (
+            <tr>
+              <td colSpan={7} className="empty">
+                請求書がありません。「新規作成」から始めてください。
+              </td>
+            </tr>
+          )}
+        </tbody>
+      </table>
+    </div>
+  );
+}

@@ -1,0 +1,97 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS settings (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  company_name TEXT NOT NULL DEFAULT '',
+  address TEXT NOT NULL DEFAULT '',
+  tel TEXT NOT NULL DEFAULT '',
+  email TEXT NOT NULL DEFAULT '',
+  registration_no TEXT NOT NULL DEFAULT '',
+  bank_info TEXT NOT NULL DEFAULT '',
+  default_note TEXT NOT NULL DEFAULT '',
+  logo_file TEXT,
+  hanko_file TEXT
+);
+
+CREATE TABLE IF NOT EXISTS customers (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  department TEXT NOT NULL DEFAULT '',
+  honorific TEXT NOT NULL DEFAULT '御中',
+  postal_code TEXT NOT NULL DEFAULT '',
+  address TEXT NOT NULL DEFAULT '',
+  email TEXT NOT NULL DEFAULT '',
+  is_archived INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS items (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  unit TEXT NOT NULL DEFAULT '',
+  unit_price INTEGER NOT NULL DEFAULT 0,
+  tax_rate INTEGER NOT NULL DEFAULT 10,
+  is_archived INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS invoices (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  number TEXT NOT NULL UNIQUE,
+  issue_date TEXT NOT NULL,
+  due_date TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'draft',
+  customer_json TEXT NOT NULL,
+  note TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS invoice_lines (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  invoice_id INTEGER NOT NULL REFERENCES invoices(id) ON DELETE CASCADE,
+  position INTEGER NOT NULL,
+  item_id INTEGER,
+  name TEXT NOT NULL DEFAULT '',
+  quantity_milli INTEGER NOT NULL DEFAULT 0,
+  unit TEXT NOT NULL DEFAULT '',
+  unit_price INTEGER NOT NULL DEFAULT 0,
+  tax_rate INTEGER NOT NULL DEFAULT 10
+);
+
+CREATE INDEX IF NOT EXISTS idx_invoice_lines_invoice ON invoice_lines(invoice_id);
+CREATE INDEX IF NOT EXISTS idx_invoices_issue_date ON invoices(issue_date);
+`;
+
+export function openDb(dataDir: string): DatabaseSync {
+  fs.mkdirSync(dataDir, { recursive: true });
+  const db = new DatabaseSync(path.join(dataDir, 'invoice.db'));
+  db.exec('PRAGMA journal_mode = WAL');
+  db.exec('PRAGMA foreign_keys = ON');
+  db.exec(SCHEMA);
+  db.prepare('INSERT OR IGNORE INTO settings (id) VALUES (1)').run();
+  return db;
+}
+
+/** 起動時に1日1回、一貫性のあるDBコピーを取る。直近7世代を保持。 */
+export function backupDaily(db: DatabaseSync, dataDir: string, today = new Date()): void {
+  const dir = path.join(dataDir, 'backups');
+  fs.mkdirSync(dir, { recursive: true });
+
+  const stamp = `${today.getFullYear()}${String(today.getMonth() + 1).padStart(2, '0')}${String(today.getDate()).padStart(2, '0')}`;
+  const target = path.join(dir, `invoice-${stamp}.db`);
+  if (!fs.existsSync(target)) {
+    db.exec(`VACUUM INTO '${target.replace(/'/g, "''")}'`);
+  }
+
+  const kept = fs
+    .readdirSync(dir)
+    .filter((name) => /^invoice-\d{8}\.db$/.test(name))
+    .sort();
+  for (const name of kept.slice(0, Math.max(0, kept.length - 7))) {
+    fs.rmSync(path.join(dir, name));
+  }
+}

@@ -1,0 +1,458 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { formatMoney, lineAmount, parseQuantity } from '../../shared/calc';
+import type { Customer, Item } from '../../shared/types';
+import { api } from '../api';
+import { PreviewPane } from '../components/PreviewPane';
+import { downloadBlob } from '../download';
+import { draftTotals, emptyLine, toDraft, toPayload, type Draft, type DraftLine } from '../draft';
+
+const HONORIFICS = ['御中', '様'];
+const TAX_RATES = [10, 8, 0];
+
+function SaveState({ state, savedAt }: { state: string; savedAt: string }) {
+  if (state === 'saving') return <span className="save-state saving">保存中…</span>;
+  if (state === 'error') return <span className="save-state error">保存に失敗しました</span>;
+  if (state === 'saved') return <span className="save-state">保存済み {savedAt}</span>;
+  return <span className="save-state" />;
+}
+
+export function InvoiceEditorPage({ id }: { id: number }) {
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const [customers, setCustomers] = useState<Customer[]>([]);
+  const [items, setItems] = useState<Item[]>([]);
+  const [html, setHtml] = useState('');
+  const [error, setError] = useState('');
+  const [saveState, setSaveState] = useState('idle');
+  const [savedAt, setSavedAt] = useState('');
+  const [exporting, setExporting] = useState(false);
+  const skipSave = useRef(true);
+  const draftRef = useRef<Draft | null>(null);
+  draftRef.current = draft;
+
+  useEffect(() => {
+    let cancelled = false;
+    Promise.all([api.getInvoice(id), api.listCustomers(), api.listItems()])
+      .then(([invoice, customerList, itemList]) => {
+        if (cancelled) return;
+        setDraft(toDraft(invoice));
+        setCustomers(customerList);
+        setItems(itemList);
+      })
+      .catch((cause: Error) => !cancelled && setError(cause.message));
+    return () => {
+      cancelled = true;
+    };
+  }, [id]);
+
+  const save = useCallback(
+    async (value: Draft) => {
+      setSaveState('saving');
+      try {
+        await api.saveInvoice(id, toPayload(value));
+        setSavedAt(new Date().toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' }));
+        setSaveState('saved');
+        setError('');
+      } catch (cause) {
+        setSaveState('error');
+        setError((cause as Error).message);
+      }
+    },
+    [id],
+  );
+
+  useEffect(() => {
+    if (!draft) return;
+    if (skipSave.current) {
+      skipSave.current = false;
+      return;
+    }
+    const timer = setTimeout(() => void save(draft), 700);
+    return () => clearTimeout(timer);
+  }, [draft, save]);
+
+  useEffect(() => {
+    if (!draft) return;
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      api
+        .preview(toPayload(draft))
+        .then((result) => !cancelled && setHtml(result.html))
+        .catch(() => undefined);
+    }, 250);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [draft]);
+
+  const totals = useMemo(() => (draft ? draftTotals(draft) : null), [draft]);
+
+  if (!draft) {
+    return (
+      <div className="page">
+        {error ? <p className="error">{error}</p> : <p className="muted">読み込み中…</p>}
+      </div>
+    );
+  }
+
+  const update = (patch: Partial<Draft>) => setDraft((current) => (current ? { ...current, ...patch } : current));
+  const updateLine = (index: number, patch: Partial<DraftLine>) =>
+    setDraft((current) =>
+      current
+        ? { ...current, lines: current.lines.map((line, i) => (i === index ? { ...line, ...patch } : line)) }
+        : current,
+    );
+
+  const applyCustomer = (customerId: string) => {
+    const customer = customers.find((entry) => String(entry.id) === customerId);
+    if (!customer) return;
+    update({
+      customer: {
+        name: customer.name,
+        department: customer.department,
+        honorific: customer.honorific,
+        postal_code: customer.postal_code,
+        address: customer.address,
+        email: customer.email,
+      },
+    });
+  };
+
+  const applyItem = (index: number, name: string) => {
+    const master = items.find((entry) => entry.name === name);
+    if (!master) {
+      updateLine(index, { name, item_id: null });
+      return;
+    }
+    updateLine(index, {
+      name,
+      item_id: master.id,
+      unit: master.unit,
+      unit_price: String(master.unit_price),
+      tax_rate: master.tax_rate,
+    });
+  };
+
+  const moveLine = (index: number, offset: number) => {
+    setDraft((current) => {
+      if (!current) return current;
+      const target = index + offset;
+      if (target < 0 || target >= current.lines.length) return current;
+      const lines = [...current.lines];
+      const [moved] = lines.splice(index, 1);
+      lines.splice(target, 0, moved!);
+      return { ...current, lines };
+    });
+  };
+
+  const removeLine = (index: number) =>
+    setDraft((current) =>
+      current ? { ...current, lines: current.lines.filter((_, i) => i !== index) } : current,
+    );
+
+  const duplicateLine = (index: number) =>
+    setDraft((current) => {
+      if (!current) return current;
+      const line = current.lines[index];
+      if (!line) return current;
+      const lines = [...current.lines];
+      lines.splice(index + 1, 0, { ...line, key: crypto.randomUUID() });
+      return { ...current, lines };
+    });
+
+  const addLine = () =>
+    setDraft((current) => (current ? { ...current, lines: [...current.lines, emptyLine()] } : current));
+
+  const canExport = draft.customer.name.trim().length > 0 && draft.lines.length > 0;
+
+  const exportPdf = async () => {
+    const current = draftRef.current;
+    if (!current) return;
+    setExporting(true);
+    setError('');
+    try {
+      await save(current);
+      const { blob, filename } = await api.downloadPdf(id);
+      downloadBlob(blob, filename);
+      setDraft((value) => (value ? { ...value, status: 'issued' } : value));
+    } catch (cause) {
+      setError((cause as Error).message);
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  return (
+    <div className="editor-shell">
+      <div className="editor-topbar">
+        <a className="back" href="#/invoices">
+          ← 一覧
+        </a>
+        <span className="editor-title">{draft.number}</span>
+        <span className={draft.status === 'issued' ? 'badge badge-issued' : 'badge'}>
+          {draft.status === 'issued' ? '発行済み' : '下書き'}
+        </span>
+        <SaveState state={saveState} savedAt={savedAt} />
+        <button
+          className="btn btn-primary"
+          onClick={exportPdf}
+          disabled={exporting || !canExport}
+          title={canExport ? '' : '宛名と明細を入力してください'}
+        >
+          {exporting ? 'PDF生成中…' : 'PDF出力'}
+        </button>
+      </div>
+
+      {error && <div className="error-banner">{error}</div>}
+
+      <div className="editor-body">
+        <div className="editor-form">
+          <section className="section">
+            <div className="section-head">
+              <h2>宛先</h2>
+              <select className="input input-inline" value="" onChange={(event) => applyCustomer(event.target.value)}>
+                <option value="">顧客マスタから選択</option>
+                {customers.map((customer) => (
+                  <option key={customer.id} value={customer.id}>
+                    {customer.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="form-row">
+              <label className="field grow">
+                <span>顧客名</span>
+                <input
+                  className="input"
+                  value={draft.customer.name}
+                  onChange={(event) => update({ customer: { ...draft.customer, name: event.target.value } })}
+                />
+              </label>
+              <label className="field">
+                <span>敬称</span>
+                <select
+                  className="input"
+                  value={draft.customer.honorific}
+                  onChange={(event) => update({ customer: { ...draft.customer, honorific: event.target.value } })}
+                >
+                  {HONORIFICS.map((value) => (
+                    <option key={value} value={value}>
+                      {value}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            <label className="field">
+              <span>部署・担当者</span>
+              <input
+                className="input"
+                value={draft.customer.department}
+                onChange={(event) => update({ customer: { ...draft.customer, department: event.target.value } })}
+              />
+            </label>
+            <div className="form-row">
+              <label className="field" style={{ width: 130 }}>
+                <span>郵便番号</span>
+                <input
+                  className="input"
+                  value={draft.customer.postal_code}
+                  onChange={(event) => update({ customer: { ...draft.customer, postal_code: event.target.value } })}
+                />
+              </label>
+              <label className="field grow">
+                <span>住所</span>
+                <input
+                  className="input"
+                  value={draft.customer.address}
+                  onChange={(event) => update({ customer: { ...draft.customer, address: event.target.value } })}
+                />
+              </label>
+            </div>
+            <label className="field">
+              <span>メール</span>
+              <input
+                className="input"
+                value={draft.customer.email}
+                onChange={(event) => update({ customer: { ...draft.customer, email: event.target.value } })}
+              />
+            </label>
+          </section>
+
+          <section className="section">
+            <div className="section-head">
+              <h2>日付・番号</h2>
+            </div>
+            <div className="form-row">
+              <label className="field grow">
+                <span>請求書番号</span>
+                <input
+                  className="input"
+                  value={draft.number}
+                  onChange={(event) => update({ number: event.target.value })}
+                />
+              </label>
+              <label className="field">
+                <span>発行日</span>
+                <input
+                  type="date"
+                  className="input"
+                  value={draft.issue_date}
+                  onChange={(event) => update({ issue_date: event.target.value })}
+                />
+              </label>
+              <label className="field">
+                <span>支払期限</span>
+                <input
+                  type="date"
+                  className="input"
+                  value={draft.due_date}
+                  onChange={(event) => update({ due_date: event.target.value })}
+                />
+              </label>
+            </div>
+          </section>
+
+          <section className="section">
+            <div className="section-head">
+              <h2>明細</h2>
+              <button className="btn btn-small" onClick={addLine}>
+                ＋ 行を追加
+              </button>
+            </div>
+            <datalist id="item-options">
+              {items.map((item) => (
+                <option key={item.id} value={item.name} />
+              ))}
+            </datalist>
+            <table className="lines-input">
+              <thead>
+                <tr>
+                  <th className="c-name">品目</th>
+                  <th className="c-qty">数量</th>
+                  <th className="c-unit">単位</th>
+                  <th className="c-price">単価</th>
+                  <th className="c-amount">金額</th>
+                  <th className="c-tax">税率</th>
+                  <th className="c-ops" />
+                </tr>
+              </thead>
+              <tbody>
+                {draft.lines.map((line, index) => {
+                  const quantity = parseQuantity(line.quantity);
+                  const amount = lineAmount(quantity ?? 0, Number(line.unit_price) || 0);
+                  return (
+                    <tr key={line.key}>
+                      <td className="c-name">
+                        <input
+                          className="cell-input"
+                          list="item-options"
+                          value={line.name}
+                          title={line.name}
+                          placeholder="品目名"
+                          onChange={(event) => applyItem(index, event.target.value)}
+                        />
+                      </td>
+                      <td className="c-qty">
+                        <input
+                          className={quantity === null ? 'cell-input invalid' : 'cell-input'}
+                          inputMode="decimal"
+                          value={line.quantity}
+                          onChange={(event) => updateLine(index, { quantity: event.target.value })}
+                        />
+                      </td>
+                      <td className="c-unit">
+                        <input
+                          className="cell-input"
+                          value={line.unit}
+                          onChange={(event) => updateLine(index, { unit: event.target.value })}
+                        />
+                      </td>
+                      <td className="c-price">
+                        <input
+                          className="cell-input num"
+                          inputMode="numeric"
+                          value={line.unit_price}
+                          onChange={(event) =>
+                            updateLine(index, { unit_price: event.target.value.replace(/[^\d]/g, '') })
+                          }
+                        />
+                      </td>
+                      <td className="c-amount">{formatMoney(amount)}</td>
+                      <td className="c-tax">
+                        <select
+                          className="cell-input"
+                          value={line.tax_rate}
+                          onChange={(event) => updateLine(index, { tax_rate: Number(event.target.value) })}
+                        >
+                          {TAX_RATES.map((rate) => (
+                            <option key={rate} value={rate}>
+                              {rate === 0 ? '非課税' : `${rate}%`}
+                            </option>
+                          ))}
+                        </select>
+                      </td>
+                      <td className="c-ops">
+                        <button className="icon-btn" title="上へ" onClick={() => moveLine(index, -1)}>
+                          ↑
+                        </button>
+                        <button className="icon-btn" title="下へ" onClick={() => moveLine(index, 1)}>
+                          ↓
+                        </button>
+                        <button className="icon-btn" title="複製" onClick={() => duplicateLine(index)}>
+                          ⧉
+                        </button>
+                        <button className="icon-btn danger" title="削除" onClick={() => removeLine(index)}>
+                          ×
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+                {!draft.lines.length && (
+                  <tr>
+                    <td colSpan={7} className="empty">
+                      行がありません
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+
+            {totals && (
+              <div className="totals-bar">
+                <span>
+                  小計 <b>¥{formatMoney(totals.subtotal)}</b>
+                </span>
+                {totals.taxGroups
+                  .filter((group) => group.rate > 0)
+                  .map((group) => (
+                    <span key={group.rate}>
+                      消費税 {group.rate}% <b>¥{formatMoney(group.tax)}</b>
+                    </span>
+                  ))}
+                <span className="grand">
+                  合計 <b>¥{formatMoney(totals.total)}</b>
+                </span>
+              </div>
+            )}
+          </section>
+
+          <section className="section">
+            <div className="section-head">
+              <h2>備考</h2>
+            </div>
+            <textarea
+              className="input textarea"
+              rows={3}
+              value={draft.note}
+              onChange={(event) => update({ note: event.target.value })}
+            />
+          </section>
+        </div>
+
+        <PreviewPane html={html} />
+      </div>
+    </div>
+  );
+}

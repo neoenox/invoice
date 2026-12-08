@@ -1,0 +1,86 @@
+import type {
+  Customer,
+  CustomerSnapshot,
+  Invoice,
+  InvoiceInput,
+  InvoiceSummary,
+  Item,
+  Settings,
+} from '../shared/types';
+
+async function request<T>(url: string, init: RequestInit = {}): Promise<T> {
+  const response = await fetch(url, {
+    headers: { 'Content-Type': 'application/json' },
+    ...init,
+  });
+  if (!response.ok) {
+    let message = `${response.status} ${response.statusText}`;
+    try {
+      const body = (await response.json()) as { error?: string };
+      if (body?.error) message = body.error;
+    } catch {
+      /* レスポンスがJSONでない場合はステータスのまま */
+    }
+    throw new Error(message);
+  }
+  if (response.status === 204) return undefined as T;
+  return (await response.json()) as T;
+}
+
+export const api = {
+  getSettings: () => request<Settings>('/api/settings'),
+  saveSettings: (body: Record<string, unknown>) =>
+    request<Settings>('/api/settings', { method: 'PUT', body: JSON.stringify(body) }),
+
+  listCustomers: (includeArchived = false) =>
+    request<Customer[]>(`/api/customers${includeArchived ? '?include_archived=1' : ''}`),
+  createCustomer: (body: CustomerSnapshot) =>
+    request<Customer>('/api/customers', { method: 'POST', body: JSON.stringify(body) }),
+  updateCustomer: (id: number, body: Partial<Customer>) =>
+    request<Customer>(`/api/customers/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
+
+  listItems: (includeArchived = false) =>
+    request<Item[]>(`/api/items${includeArchived ? '?include_archived=1' : ''}`),
+  createItem: (body: Pick<Item, 'name' | 'unit' | 'unit_price' | 'tax_rate'>) =>
+    request<Item>('/api/items', { method: 'POST', body: JSON.stringify(body) }),
+  updateItem: (id: number, body: Partial<Item>) =>
+    request<Item>(`/api/items/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
+
+  listInvoices: (query: string, status: string) => {
+    const params = new URLSearchParams();
+    if (query) params.set('q', query);
+    if (status) params.set('status', status);
+    const suffix = params.toString();
+    return request<InvoiceSummary[]>(`/api/invoices${suffix ? `?${suffix}` : ''}`);
+  },
+  createInvoice: () => request<Invoice>('/api/invoices', { method: 'POST' }),
+  getInvoice: (id: number) => request<Invoice>(`/api/invoices/${id}`),
+  saveInvoice: (id: number, body: InvoiceInput) =>
+    request<Invoice>(`/api/invoices/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
+  duplicateInvoice: (id: number) =>
+    request<Invoice>(`/api/invoices/${id}/duplicate`, { method: 'POST' }),
+  deleteInvoice: (id: number) =>
+    request<void>(`/api/invoices/${id}`, { method: 'DELETE' }),
+  preview: (body: InvoiceInput) =>
+    request<{ html: string }>('/api/invoices/preview', { method: 'POST', body: JSON.stringify(body) }),
+
+  downloadPdf: async (id: number): Promise<{ blob: Blob; filename: string }> => {
+    const response = await fetch(`/api/invoices/${id}/pdf`, { method: 'POST' });
+    if (!response.ok) {
+      let message = `${response.status} ${response.statusText}`;
+      try {
+        const body = (await response.json()) as { error?: string };
+        if (body?.error) message = body.error;
+      } catch {
+        /* そのまま */
+      }
+      throw new Error(message);
+    }
+    const disposition = response.headers.get('Content-Disposition') ?? '';
+    const encoded = /filename\*=UTF-8''([^;]+)/i.exec(disposition);
+    return {
+      blob: await response.blob(),
+      filename: encoded?.[1] ? decodeURIComponent(encoded[1]) : 'invoice.pdf',
+    };
+  },
+};
