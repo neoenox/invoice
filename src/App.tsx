@@ -85,18 +85,11 @@ export function App() {
   if (auth.phase === 'out') {
     if (auth.mode === 'signup') {
       return (
-        <SignUpPage
-          token={auth.token}
-          onSignedIn={() => void refresh()}
-          onNeedSignIn={() => setAuth({ ...auth, mode: 'signin' })}
-        />
+        <SignUpPage token={auth.token} onNeedSignIn={() => setAuth({ ...auth, mode: 'signin' })} />
       );
     }
     return (
-      <SignInPage
-        onSignedIn={() => void refresh()}
-        onNeedSignUp={() => setAuth({ ...auth, mode: 'signup' })}
-      />
+      <SignInPage onNeedSignUp={() => setAuth({ ...auth, mode: 'signup' })} />
     );
   }
 

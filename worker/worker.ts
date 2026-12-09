@@ -128,6 +128,20 @@ function safeFileName(value: string): string {
   return value.replace(/[\\/:*?"<>|\r\n]/g, '_').slice(0, 80);
 }
 
+/** ブラウザの通常のフォーム送信で来たか（パスワード保存を促すため、こちらは303で返す）。 */
+function isFormPost(c: Context<{ Bindings: Env }>): boolean {
+  return (c.req.header('content-type') ?? '').includes('application/x-www-form-urlencoded');
+}
+
+/** JSON でも通常のフォーム送信でも受け取れる。 */
+async function readBody(c: Context<{ Bindings: Env }>): Promise<Record<string, unknown>> {
+  if (isFormPost(c)) {
+    const form = await c.req.parseBody();
+    return form as Record<string, unknown>;
+  }
+  return readJson(c);
+}
+
 async function readJson(c: Context<{ Bindings: Env }>): Promise<Record<string, unknown>> {
   const text = await c.req.text();
   if (text.length > MAX_BODY_BYTES) throw new HttpError(413, 'リクエストが大きすぎます');
@@ -229,51 +243,61 @@ app.get('/api/auth/status', async (c) => {
 });
 
 app.post('/api/auth/login', async (c) => {
-  if (!c.env.PASSWORD_PEPPER) return c.json({ error: 'パスワード認証が無効です' }, 400);
-  const body = await readJson(c);
+  const formPost = isFormPost(c);
+  const fail = (status: 400 | 401 | 429, message: string) =>
+    formPost ? c.redirect('/?auth=login-failed', 303) : c.json({ error: message }, status);
+
+  if (!c.env.PASSWORD_PEPPER) return fail(400, 'パスワード認証が無効です');
+  const body = await readBody(c);
   const email = str(body.email, 200).trim();
   // IME が日本語のままだと全角英数が入るので、NFKC で半角に揃えてから照合する。
   const password = str(body.password, 200).normalize('NFKC');
-  if (!email || !password) return c.json({ error: 'メールアドレスとパスワードを入力してください' }, 400);
+  if (!email || !password) return fail(400, 'メールアドレスとパスワードを入力してください');
 
   if (await tooManyAttempts(c.env.ASSETS_KV, email)) {
-    return c.json({ error: '失敗が続いています。15分ほど待ってからお試しください。' }, 429);
+    return fail(429, '失敗が続いています。15分ほど待ってからお試しください。');
   }
   const user = await findUser(c.env.DB, email);
   const valid = user ? await verifyPassword(c.env.PASSWORD_PEPPER, user.password_hash, password) : false;
   if (!user || !valid) {
     await recordFailure(c.env.ASSETS_KV, email);
-    return c.json({ error: 'メールアドレスまたはパスワードが違います' }, 401);
+    return fail(401, 'メールアドレスまたはパスワードが違います');
   }
   await clearFailures(c.env.ASSETS_KV, email);
   c.header('Set-Cookie', await sessionCookie(c, user.id));
+  if (formPost) return c.redirect('/', 303);
   return c.json({ ok: true, email: user.email });
 });
 
 app.post('/api/auth/signup', async (c) => {
-  if (!c.env.PASSWORD_PEPPER) return c.json({ error: 'パスワード認証が無効です' }, 400);
-  const body = await readJson(c);
+  const formPost = isFormPost(c);
+  const fail = (status: 400 | 403 | 409, code: string, message: string) =>
+    formPost ? c.redirect(`/?auth=${code}`, 303) : c.json({ error: message }, status);
+
+  if (!c.env.PASSWORD_PEPPER) return fail(400, 'signup-error', 'パスワード認証が無効です');
+  const body = await readBody(c);
   const email = str(body.email, 200).trim();
   const password = str(body.password, 200).normalize('NFKC');
   const token = str(body.token, 200);
 
-  if (!email.includes('@')) return c.json({ error: 'メールアドレスを確認してください' }, 400);
+  if (!email.includes('@')) return fail(400, 'signup-email', 'メールアドレスを確認してください');
   const problem = passwordProblem(password, email);
-  if (problem) return c.json({ error: problem }, 400);
+  if (problem) return fail(400, 'signup-weak', problem);
   if (await findUser(c.env.DB, email)) {
-    return c.json({ error: 'このメールアドレスは登録済みです。サインインしてください。' }, 409);
+    return fail(409, 'signup-exists', 'このメールアドレスは登録済みです。サインインしてください。');
   }
 
   // トークン付き = 管理者として即有効、トークンなし = 一般ユーザー（管理者の承認待ち）
   const hasToken = Boolean(c.env.SETUP_TOKEN) && safeEqual(token, c.env.SETUP_TOKEN ?? '');
   if ((await userCount(c.env.DB)) === 0 && !hasToken) {
-    return c.json({ error: '最初の登録には初期設定用のトークンが必要です' }, 403);
+    return fail(403, 'signup-token', '最初の登録には初期設定用のトークンが必要です');
   }
   const role: UserRole = hasToken ? 'admin' : 'user';
   const status: UserStatus = hasToken ? 'active' : 'pending';
 
   const id = await createUser(c.env.DB, c.env.PASSWORD_PEPPER, email, password, role, status);
   c.header('Set-Cookie', await sessionCookie(c, id));
+  if (formPost) return c.redirect('/', 303);
   return c.json({ ok: true, email, role, status }, 201);
 });
 
