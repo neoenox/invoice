@@ -90,6 +90,22 @@ export function InvoiceListPage({ go }: { go: (hash: string) => void }) {
 
       {error && <p className="error">{error}</p>}
 
+      {!rows.length && !loading && (
+        <div className="card">
+          <div className="empty-state">
+            <div className="icon">＋</div>
+            <div className="title">まだ請求書がありません</div>
+            <div className="desc">
+              右上の「＋ 新規作成」から作成できます。顧客と品目を登録しておくと、入力が数タップで済みます。
+            </div>
+            <button type="button" className="btn btn-primary" onClick={() => go('#/invoices/new')}>
+              ＋ 新規作成
+            </button>
+          </div>
+        </div>
+      )}
+
+      {rows.length > 0 && (
       <div className="table-scroll">
       <table className="table">
         <thead>
@@ -133,25 +149,10 @@ export function InvoiceListPage({ go }: { go: (hash: string) => void }) {
               </td>
             </tr>
           ))}
-          {!rows.length && !loading && (
-            <tr>
-              <td colSpan={7}>
-                <div className="empty-state">
-                  <div className="icon">＋</div>
-                  <div className="title">まだ請求書がありません</div>
-                  <div className="desc">
-                    右上の「＋ 新規作成」から作成できます。顧客と品目を登録しておくと、入力が数タップで済みます。
-                  </div>
-                  <button type="button" className="btn btn-primary" onClick={() => go('#/invoices/new')}>
-                    ＋ 新規作成
-                  </button>
-                </div>
-              </td>
-            </tr>
-          )}
         </tbody>
       </table>
       </div>
+      )}
     </div>
   );
 }

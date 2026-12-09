@@ -97,6 +97,17 @@ export function CustomersPage() {
               アーカイブも表示
             </label>
           </div>
+          {!rows.length && (
+            <div className="card">
+              <div className="empty-state">
+                <div className="icon">＋</div>
+                <div className="title">顧客がまだありません</div>
+                <div className="desc">取引先を登録すると、請求書の宛名入力が不要になります。</div>
+              </div>
+            </div>
+          )}
+
+          {rows.length > 0 && (
           <div className="table-scroll">
           <table className="table compact">
             <thead>
@@ -128,20 +139,10 @@ export function CustomersPage() {
                   </td>
                 </tr>
               ))}
-              {!rows.length && (
-                <tr>
-                  <td colSpan={4}>
-                    <div className="empty-state">
-                      <div className="icon">＋</div>
-                      <div className="title">顧客がまだありません</div>
-                      <div className="desc">取引先を登録すると、請求書の宛名入力が不要になります。</div>
-                    </div>
-                  </td>
-                </tr>
-              )}
             </tbody>
           </table>
           </div>
+          )}
         </div>
 
         <div className="pane form-pane">

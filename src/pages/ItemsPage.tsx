@@ -104,6 +104,17 @@ export function ItemsPage() {
               アーカイブも表示
             </label>
           </div>
+          {!rows.length && (
+            <div className="card">
+              <div className="empty-state">
+                <div className="icon">＋</div>
+                <div className="title">品目がまだありません</div>
+                <div className="desc">よく使う項目を登録すると、明細入力を選ぶだけで済みます。</div>
+              </div>
+            </div>
+          )}
+
+          {rows.length > 0 && (
           <div className="table-scroll">
           <table className="table compact">
             <thead>
@@ -134,16 +145,10 @@ export function ItemsPage() {
                   </td>
                 </tr>
               ))}
-              {!rows.length && (
-                <tr>
-                  <td colSpan={6} className="empty">
-                    品目がありません
-                  </td>
-                </tr>
-              )}
             </tbody>
           </table>
           </div>
+          )}
         </div>
 
         <div className="pane form-pane">
