@@ -863,6 +863,17 @@ select.input {
     width: 100%;
   }
 
+  .editor-topbar {
+    height: auto;
+    flex-wrap: wrap;
+    row-gap: 8px;
+    padding: 8px 12px;
+  }
+
+  .editor-topbar .btn-primary {
+    margin-left: auto;
+  }
+
   .pane-switch {
     display: flex;
     gap: 2px;
