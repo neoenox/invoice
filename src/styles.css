@@ -917,11 +917,17 @@ select.input {
 
   .sidebar-foot {
     flex: none;
+    flex-direction: row;
+    align-items: center;
     margin-top: 0;
     padding: 0;
     gap: 10px;
     border-top: 0;
     font-size: 11px;
+  }
+
+  .sidebar-foot .sidebar-user {
+    display: none;
   }
 
   .page {
@@ -1274,4 +1280,39 @@ select.input {
     padding: 16px 14px;
     border-radius: 12px;
   }
+}
+
+/* 欠けていた補助スタイル（切り詰め時に失われたもの） */
+.toolbar .input {
+  flex: none;
+}
+
+.toolbar select.input {
+  width: 150px;
+}
+
+.link-button {
+  border: 0;
+  background: none;
+  padding: 0;
+  color: var(--accent);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+}
+
+.link-button:hover {
+  text-decoration: underline;
+}
+
+/* サイドバー下部は縦積みにする（狭い幅で折り返さないように） */
+.sidebar-foot {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.sidebar-foot button {
+  text-align: left;
 }
