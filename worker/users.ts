@@ -123,6 +123,29 @@ export async function userCount(db: D1Database): Promise<number> {
   return row?.count ?? 0;
 }
 
+export interface UserSummary {
+  id: number;
+  email: string;
+  created_at: string;
+}
+
+/** ログインできるユーザーの一覧（パスワード関連は返さない）。 */
+export async function listUsers(db: D1Database): Promise<UserSummary[]> {
+  const result = await db.prepare('SELECT id, email, created_at FROM users ORDER BY id').all<UserSummary>();
+  return result.results ?? [];
+}
+
+export async function userById(db: D1Database, id: number): Promise<UserSummary | null> {
+  return db.prepare('SELECT id, email, created_at FROM users WHERE id = ?').bind(id).first<UserSummary>();
+}
+
+/** ユーザーを削除する。残り1人のときは削除しない（呼び出し側で判定）。 */
+export async function deleteUser(db: D1Database, id: number): Promise<boolean> {
+  if ((await userCount(db)) <= 1) return false;
+  const result = await db.prepare('DELETE FROM users WHERE id = ?').bind(id).run();
+  return result.meta.changes > 0;
+}
+
 export async function createUser(
   db: D1Database,
   pepper: string,

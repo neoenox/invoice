@@ -273,16 +273,24 @@ function insertLines(db: D1Database, invoiceId: number, lines: InvoiceLine[]) {
   );
 }
 
-/** 監査ログ1行分のINSERT。請求書を削除しても履歴は残す。 */
-function auditStatement(db: D1Database, invoiceId: number, action: string, before: unknown, after: unknown) {
+/** 監査ログ1行分のINSERT。請求書を削除しても履歴は残す。actor は操作したユーザーのメール。 */
+function auditStatement(
+  db: D1Database,
+  invoiceId: number,
+  action: string,
+  before: unknown,
+  after: unknown,
+  actor?: string | null,
+) {
   return db
-    .prepare('INSERT INTO audit_log (invoice_id, action, before_json, after_json, at) VALUES (?, ?, ?, ?, ?)')
+    .prepare('INSERT INTO audit_log (invoice_id, action, before_json, after_json, at, actor) VALUES (?, ?, ?, ?, ?, ?)')
     .bind(
       invoiceId,
       action,
       before === undefined ? null : JSON.stringify(before),
       after === undefined ? null : JSON.stringify(after),
       new Date().toISOString(),
+      actor ?? null,
     );
 }
 
@@ -305,7 +313,12 @@ export async function createInvoice(db: D1Database, issueDate = todayISO()): Pro
 }
 
 /** 請求書を保存する。明細の入れ替えと監査ログを1トランザクション（D1 batch）で行う。 */
-export async function saveInvoice(db: D1Database, id: number, input: InvoiceInput): Promise<Invoice> {
+export async function saveInvoice(
+  db: D1Database,
+  id: number,
+  input: InvoiceInput,
+  actor?: string | null,
+): Promise<Invoice> {
   const before = await getInvoice(db, id);
   const now = new Date().toISOString();
   await db.batch([
@@ -326,12 +339,16 @@ export async function saveInvoice(db: D1Database, id: number, input: InvoiceInpu
       ),
     db.prepare('DELETE FROM invoice_lines WHERE invoice_id = ?').bind(id),
     ...insertLines(db, id, input.lines),
-    auditStatement(db, id, 'update', before, input),
+    auditStatement(db, id, 'update', before, input, actor),
   ]);
   return (await getInvoice(db, id))!;
 }
 
-export async function duplicateInvoice(db: D1Database, id: number): Promise<Invoice | null> {
+export async function duplicateInvoice(
+  db: D1Database,
+  id: number,
+  actor?: string | null,
+): Promise<Invoice | null> {
   const source = await getInvoice(db, id);
   if (!source) return null;
   const issueDate = todayISO();
@@ -354,23 +371,33 @@ export async function duplicateInvoice(db: D1Database, id: number): Promise<Invo
   };
   const statements = insertLines(db, newId, source.lines);
   if (statements.length) await db.batch(statements);
-  await auditStatement(db, newId, 'duplicate', { from: id }, copy).run();
+  await auditStatement(db, newId, 'duplicate', { from: id }, copy, actor).run();
   return getInvoice(db, newId);
 }
 
-export async function deleteInvoice(db: D1Database, id: number): Promise<boolean> {
+export async function deleteInvoice(db: D1Database, id: number, actor?: string | null): Promise<boolean> {
   const before = await getInvoice(db, id);
   if (!before) return false;
   // 履歴を先に残してから削除する（明細は ON DELETE CASCADE で消える）。
-  await db.batch([auditStatement(db, id, 'delete', before, undefined), db.prepare('DELETE FROM invoices WHERE id = ?').bind(id)]);
+  await db.batch([
+    auditStatement(db, id, 'delete', before, undefined, actor),
+    db.prepare('DELETE FROM invoices WHERE id = ?').bind(id),
+  ]);
   return true;
 }
 
-export async function setInvoiceStatus(db: D1Database, id: number, status: string): Promise<void> {
-  await db
-    .prepare('UPDATE invoices SET status = ?, updated_at = ? WHERE id = ?')
-    .bind(status, new Date().toISOString(), id)
-    .run();
+export async function setInvoiceStatus(
+  db: D1Database,
+  id: number,
+  status: string,
+  actor?: string | null,
+): Promise<void> {
+  await db.batch([
+    db
+      .prepare('UPDATE invoices SET status = ?, updated_at = ? WHERE id = ?')
+      .bind(status, new Date().toISOString(), id),
+    auditStatement(db, id, `status:${status}`, undefined, { status }, actor),
+  ]);
 }
 
 interface SummaryRow {

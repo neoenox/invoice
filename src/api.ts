@@ -39,6 +39,17 @@ async function request<T>(url: string, init: RequestInit = {}): Promise<T> {
   return (await response.json()) as T;
 }
 
+export interface AppUser {
+  id: number;
+  email: string;
+  created_at: string;
+}
+
+interface UserList {
+  me: number;
+  users: AppUser[];
+}
+
 export const api = {
   authStatus: () =>
     request<{ hasUser: boolean; signedIn: boolean; email: string | null }>('/api/auth/status'),
@@ -60,6 +71,11 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ current_password: current, new_password: next }),
     }),
+
+  listUsers: () => request<UserList>('/api/users'),
+  createUser: (email: string, password: string) =>
+    request<UserList>('/api/users', { method: 'POST', body: JSON.stringify({ email, password }) }),
+  deleteUser: (id: number) => request<UserList>(`/api/users/${id}`, { method: 'DELETE' }),
 
   getSettings: () => request<Settings>('/api/settings'),
   saveSettings: (body: Record<string, unknown>) =>

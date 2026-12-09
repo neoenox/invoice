@@ -9,12 +9,15 @@ import { gate, clearSessionCookie, sessionCookie, sessionUserId } from './gate';
 import {
   clearFailures,
   createUser,
+  deleteUser,
   findUser,
+  listUsers,
   passwordProblem,
   recordFailure,
   safeEqual,
   tooManyAttempts,
   updatePassword,
+  userById,
   userCount,
   verifyPassword,
   type UserRow,
@@ -268,6 +271,49 @@ async function accountUserId(c: Context<{ Bindings: Env }>): Promise<number | nu
   return row?.id ?? null;
 }
 
+/** 監査ログ用: 操作している人のメールアドレス。 */
+async function actorEmail(c: Context<{ Bindings: Env }>): Promise<string | null> {
+  const id = await accountUserId(c);
+  if (!id) return null;
+  const row = await userById(c.env.DB, id);
+  return row?.email ?? null;
+}
+
+/** ユーザー一覧・追加・削除（ログイン中の人は全員管理者として扱う）。 */
+app.get('/api/users', async (c) => {
+  const id = await accountUserId(c);
+  if (!id) return c.json({ error: 'ログインが必要です' }, 401);
+  return c.json({ me: id, users: await listUsers(c.env.DB) });
+});
+
+app.post('/api/users', async (c) => {
+  const me = await accountUserId(c);
+  if (!me) return c.json({ error: 'ログインが必要です' }, 401);
+  if (!c.env.PASSWORD_PEPPER) return c.json({ error: 'パスワード認証が無効です' }, 400);
+
+  const body = await readJson(c);
+  const email = str(body.email, 200).trim();
+  const password = str(body.password, 200).normalize('NFKC');
+  if (!email.includes('@')) return c.json({ error: 'メールアドレスを確認してください' }, 400);
+  if (await findUser(c.env.DB, email)) return c.json({ error: 'そのメールアドレスは登録済みです' }, 409);
+  const problem = passwordProblem(password, email);
+  if (problem) return c.json({ error: problem }, 400);
+
+  await createUser(c.env.DB, c.env.PASSWORD_PEPPER, email, password);
+  return c.json({ ok: true, users: await listUsers(c.env.DB) }, 201);
+});
+
+app.delete('/api/users/:id', async (c) => {
+  const me = await accountUserId(c);
+  if (!me) return c.json({ error: 'ログインが必要です' }, 401);
+  const target = int(c.req.param('id'));
+  if (target === me) return c.json({ error: '自分自身は削除できません' }, 400);
+  if (!(await deleteUser(c.env.DB, target))) {
+    return c.json({ error: '最後の1人は削除できません' }, 400);
+  }
+  return c.json({ ok: true, users: await listUsers(c.env.DB) });
+});
+
 app.get('/api/account', async (c) => {
   const id = await accountUserId(c);
   if (!id) return c.json({ error: 'ログインが必要です' }, 401);
@@ -414,7 +460,7 @@ app.put('/api/invoices/:id', async (c) => {
   const input = normalizeInvoice(await readJson(c));
   if (!input.number) throw new HttpError(400, '請求書番号を入力してください');
   try {
-    return c.json(await repo.saveInvoice(c.env.DB, id, input));
+    return c.json(await repo.saveInvoice(c.env.DB, id, input, await actorEmail(c)));
   } catch (error) {
     if (String(error).includes('UNIQUE')) {
       return c.json({ error: `請求書番号 ${input.number} は既に使われています` }, 409);
@@ -424,13 +470,13 @@ app.put('/api/invoices/:id', async (c) => {
 });
 
 app.post('/api/invoices/:id/duplicate', async (c) => {
-  const copy = await repo.duplicateInvoice(c.env.DB, int(c.req.param('id')));
+  const copy = await repo.duplicateInvoice(c.env.DB, int(c.req.param('id')), await actorEmail(c));
   if (!copy) return c.json({ error: '請求書が見つかりません' }, 404);
   return c.json(copy, 201);
 });
 
 app.delete('/api/invoices/:id', async (c) => {
-  if (!(await repo.deleteInvoice(c.env.DB, int(c.req.param('id'))))) {
+  if (!(await repo.deleteInvoice(c.env.DB, int(c.req.param('id')), await actorEmail(c)))) {
     return c.json({ error: '請求書が見つかりません' }, 404);
   }
   return c.body(null, 204);
@@ -458,7 +504,7 @@ app.post('/api/invoices/:id/pdf', async (c) => {
   });
   const pdf = await renderPdf(html, c.env);
 
-  if (invoice.status !== 'issued') await repo.setInvoiceStatus(c.env.DB, id, 'issued');
+  if (invoice.status !== 'issued') await repo.setInvoiceStatus(c.env.DB, id, 'issued', await actorEmail(c));
 
   const fileName = safeFileName(`請求書_${invoice.number}_${invoice.customer.name}.pdf`);
   return new Response(pdf, {
