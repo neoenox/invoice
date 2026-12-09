@@ -27,6 +27,10 @@ interface InvoiceRow {
   created_at: string;
   updated_at: string;
   revision: number;
+  issued_at: string | null;
+  issued_by: string | null;
+  issued_hash: string | null;
+  issued_pdf_key: string | null;
 }
 
 interface LineRow {
@@ -311,6 +315,10 @@ function toInvoice(row: InvoiceRow, lines: InvoiceLine[]): Invoice {
     updated_at: row.updated_at,
     totals: computeTotals(lines),
     revision: row.revision ?? 1,
+    issued_at: row.issued_at ?? null,
+    issued_by: row.issued_by ?? null,
+    issued_hash: row.issued_hash ?? null,
+    issued_pdf_key: row.issued_pdf_key ?? null,
   };
 }
 
@@ -788,6 +796,43 @@ export async function setInvoiceStatus(
     db
       .prepare('UPDATE invoices SET status = ?, updated_at = ? WHERE id = ? AND owner_id = ?')
       .bind(status, now, id, owner),
+    audit,
+  ]);
+}
+
+/** バイト列の SHA-256（16進）。発行した PDF の同一性に使う（issue #12）。 */
+export async function hashBytes(bytes: Uint8Array): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+/**
+ * PDF を発行済みにし、発行時点のスナップショット（ハッシュ・KV のキー・日時・発行者）を残す。
+ * PDF の実体は KV に置き、再出力はこれをそのまま返す。
+ */
+export async function markIssued(
+  db: D1Database,
+  owner: number,
+  id: number,
+  snapshot: { hash: string; key: string; actor?: string | null },
+): Promise<void> {
+  const at = new Date().toISOString();
+  const audit = await auditStatement(
+    db,
+    owner,
+    { entity: 'invoice', entityId: id, invoiceId: id },
+    'issue',
+    undefined,
+    { hash: snapshot.hash, key: snapshot.key, issued_at: at },
+    snapshot.actor,
+  );
+  await db.batch([
+    db
+      .prepare(
+        `UPDATE invoices SET status = 'issued', issued_at = ?, issued_by = ?, issued_hash = ?, issued_pdf_key = ?, updated_at = ?
+         WHERE id = ? AND owner_id = ?`,
+      )
+      .bind(at, snapshot.actor ?? null, snapshot.hash, snapshot.key, at, id, owner),
     audit,
   ]);
 }

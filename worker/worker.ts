@@ -704,6 +704,19 @@ app.delete('/api/invoices/:id', async (c) => {
   return c.body(null, 204);
 });
 
+/** PDF の応答。保存済みのものを返すときも同じヘッダを付ける。 */
+function pdfResponse(pdf: Uint8Array | ArrayBuffer, invoice: { number: string; customer: { name: string } }): Response {
+  const bytes = pdf instanceof Uint8Array ? pdf : new Uint8Array(pdf);
+  const fileName = safeFileName(`請求書_${invoice.number}_${invoice.customer.name}.pdf`);
+  return new Response(bytes, {
+    headers: {
+      'Content-Type': 'application/pdf',
+      'Content-Disposition': `attachment; filename="invoice-${safeFileName(invoice.number)}.pdf"; filename*=UTF-8''${encodeURIComponent(fileName)}`,
+      'Content-Length': String(bytes.byteLength),
+    },
+  });
+}
+
 app.post('/api/invoices/:id/pdf', async (c) => {
   const id = int(c.req.param('id'));
   const owner = (await accountUserId(c))!;
@@ -711,6 +724,15 @@ app.post('/api/invoices/:id/pdf', async (c) => {
   if (!invoice) return c.json({ error: '請求書が見つかりません' }, 404);
   if (!invoice.customer.name.trim()) return c.json({ error: '宛名を入力してください' }, 400);
   if (!invoice.lines.length) return c.json({ error: '明細を1行以上入力してください' }, 400);
+
+  // 発行済みなら、発行時に保存した PDF をそのまま返す（issue #12）。
+  // 明示的に作り直すときだけ ?reissue=1 で新しい版を作る。
+  const reissue = c.req.query('reissue') === '1';
+  if (invoice.issued_pdf_key && !reissue) {
+    const stored = (await c.env.ASSETS_KV.get(invoice.issued_pdf_key, 'arrayBuffer')) as ArrayBuffer | null;
+    if (stored) return pdfResponse(stored, invoice);
+    // KV から消えていたら作り直す（その場合も新しい版として保存する）。
+  }
 
   const settings = await repo.getSettings(c.env.DB, owner);
   const [logoUrl, hankoUrl] = await Promise.all([
@@ -727,16 +749,12 @@ app.post('/api/invoices/:id/pdf', async (c) => {
   });
   const pdf = await renderPdf(html, c.env);
 
-  if (invoice.status !== 'issued') await repo.setInvoiceStatus(c.env.DB, owner, id, 'issued', await actorEmail(c));
+  const hash = await repo.hashBytes(pdf);
+  const key = `issued/${owner}/${id}/${hash}.pdf`;
+  await c.env.ASSETS_KV.put(key, pdf);
+  await repo.markIssued(c.env.DB, owner, id, { hash, key, actor: await actorEmail(c) });
 
-  const fileName = safeFileName(`請求書_${invoice.number}_${invoice.customer.name}.pdf`);
-  return new Response(pdf, {
-    headers: {
-      'Content-Type': 'application/pdf',
-      'Content-Disposition': `attachment; filename="invoice-${safeFileName(invoice.number)}.pdf"; filename*=UTF-8''${encodeURIComponent(fileName)}`,
-      'Content-Length': String(pdf.byteLength),
-    },
-  });
+  return pdfResponse(pdf, invoice);
 });
 
 /** ロゴ・印影の配信（KV）。該当しないパスは Static Assets（React のJS/CSS）へ流す。 */

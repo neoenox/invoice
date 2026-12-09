@@ -1,0 +1,205 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import type { D1Database } from '@cloudflare/workers-types';
+import type { Context } from 'hono';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Env } from '../worker/env';
+import { sessionCookie } from '../worker/gate';
+import { createFirstAdmin } from '../worker/users';
+import { app } from '../worker/worker';
+
+/**
+ * 発行時の PDF スナップショット（issue #12）。
+ * ブラウザ（Browser Rendering）はテストで使えないので、`renderPdf` だけ差し替える。
+ */
+
+const renderState = vi.hoisted(() => ({ count: 0 }));
+
+vi.mock('../worker/pdf', () => ({
+  PdfUnavailableError: class PdfUnavailableError extends Error {},
+  renderPdf: async () => {
+    renderState.count += 1;
+    return new TextEncoder().encode(`%PDF-fake-${renderState.count}`);
+  },
+}));
+
+const MIGRATIONS = path.resolve(process.cwd(), 'migrations');
+const PASSWORD_PEPPER = 'test-pepper';
+const SESSION_SECRET = 'test-session-secret';
+const PASSWORD = 'Zx9-torikae-2026';
+
+type SQLValue = string | number | bigint | null | Uint8Array;
+
+function d1(db: DatabaseSync): D1Database {
+  const statement = (sql: string, values: SQLValue[]) => ({
+    bind: (...bound: unknown[]) => statement(sql, bound as SQLValue[]),
+    first: async <T,>() => (db.prepare(sql).get(...values) as T | undefined) ?? null,
+    all: async <T,>() => ({ results: db.prepare(sql).all(...values) as T[] }),
+    run: async () => {
+      const result = db.prepare(sql).run(...values);
+      return { meta: { changes: Number(result.changes), last_row_id: Number(result.lastInsertRowid) } };
+    },
+  });
+  return {
+    prepare: (sql: string) => statement(sql, []),
+    batch: async (statements: { run: () => Promise<unknown> }[]) => {
+      db.exec('BEGIN');
+      try {
+        const results = [];
+        for (const entry of statements) results.push(await entry.run());
+        db.exec('COMMIT');
+        return results;
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
+    },
+  } as unknown as D1Database;
+}
+
+let dir = '';
+let db: DatabaseSync;
+let database: D1Database;
+let cookie = '';
+let store: Map<string, Uint8Array>;
+
+beforeEach(async () => {
+  renderState.count = 0;
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'invoice-issued-'));
+  db = new DatabaseSync(path.join(dir, 'invoice.db'));
+  db.exec('PRAGMA foreign_keys = ON');
+  for (const name of fs.readdirSync(MIGRATIONS).filter((file) => file.endsWith('.sql')).sort()) {
+    db.exec(fs.readFileSync(path.join(MIGRATIONS, name), 'utf8'));
+  }
+  database = d1(db);
+  store = new Map();
+
+  const owner = (await createFirstAdmin(database, PASSWORD_PEPPER, 'admin@example.com', PASSWORD))!;
+  const context = { env: { SESSION_SECRET } } as unknown as Context<{ Bindings: Env }>;
+  cookie = (await sessionCookie(context, owner)).split(';')[0] ?? '';
+});
+
+afterEach(() => {
+  db.close();
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+function env(): Env {
+  return {
+    DB: database,
+    ASSETS_KV: {
+      get: async (key: string) => store.get(key)?.slice() ?? null,
+      put: async (key: string, value: Uint8Array) => {
+        store.set(key, new Uint8Array(value));
+      },
+      delete: async (key: string) => {
+        store.delete(key);
+      },
+    },
+    ASSETS: { fetch: async () => new Response('<html>app</html>', { headers: { 'Content-Type': 'text/html' } }) },
+    BROWSER: {},
+    PASSWORD_PEPPER,
+    SESSION_SECRET,
+  } as unknown as Env;
+}
+
+function request(pathname: string, init: RequestInit = {}) {
+  return app.request(
+    `https://invoice.example.com${pathname}`,
+    { ...init, headers: { Cookie: cookie, 'Content-Type': 'application/json', ...(init.headers ?? {}) } },
+    env(),
+  );
+}
+
+async function readyInvoice(): Promise<{ id: number; number: string }> {
+  const created = (await (await request('/api/invoices', { method: 'POST' })).json()) as {
+    id: number;
+    number: string;
+  };
+  await request(`/api/invoices/${created.id}`, {
+    method: 'PUT',
+    body: JSON.stringify({
+      number: created.number,
+      issue_date: '2026-12-08',
+      customer: { name: '株式会社テスト', honorific: '御中' },
+      lines: [{ name: '作業', quantity_milli: 1000, unit: '式', unit_price: 10_000, tax_rate: 10 }],
+    }),
+  });
+  return created;
+}
+
+function invoiceRow(id: number) {
+  return db.prepare('SELECT status, issued_at, issued_by, issued_hash, issued_pdf_key FROM invoices WHERE id = ?').get(id) as unknown as {
+    status: string;
+    issued_at: string | null;
+    issued_by: string | null;
+    issued_hash: string | null;
+    issued_pdf_key: string | null;
+  };
+}
+
+describe('発行時のスナップショット', () => {
+  it('発行すると日時・発行者・ハッシュ・KV のキーを残す', async () => {
+    const invoice = await readyInvoice();
+    const response = await request(`/api/invoices/${invoice.id}/pdf`, { method: 'POST' });
+    expect(response.status).toBe(200);
+    expect(new TextDecoder().decode(new Uint8Array(await response.arrayBuffer()))).toBe('%PDF-fake-1');
+
+    const row = invoiceRow(invoice.id);
+    expect(row.status).toBe('issued');
+    expect(row.issued_at).not.toBeNull();
+    expect(row.issued_by).toBe('admin@example.com');
+    expect(row.issued_hash).toMatch(/^[0-9a-f]{64}$/);
+    expect(row.issued_pdf_key).toBe(`issued/1/${invoice.id}/${row.issued_hash}.pdf`);
+    expect(store.has(row.issued_pdf_key!)).toBe(true);
+
+    const audit = db.prepare("SELECT action, after_json FROM audit_log WHERE action = 'issue'").get() as unknown as {
+      action: string;
+      after_json: string;
+    };
+    expect(audit).toBeTruthy();
+    expect(JSON.parse(audit.after_json).hash).toBe(row.issued_hash);
+  });
+
+  it('再出力は保存済みの PDF をそのまま返す（内容を書き換えても変わらない）', async () => {
+    const invoice = await readyInvoice();
+    const first = new Uint8Array(await (await request(`/api/invoices/${invoice.id}/pdf`, { method: 'POST' })).arrayBuffer());
+    expect(renderState.count).toBe(1);
+
+    // 発行後に DB を直接書き換える（通常の API では不変ロックでできない）。
+    db.prepare("UPDATE invoices SET note = 'あとから書き換え' WHERE id = ?").run(invoice.id);
+
+    const second = new Uint8Array(await (await request(`/api/invoices/${invoice.id}/pdf`, { method: 'POST' })).arrayBuffer());
+    expect(renderState.count).toBe(1);
+    expect(second).toEqual(first);
+  });
+
+  it('?reissue=1 なら作り直して新しい版として保存する（古い版も残る）', async () => {
+    const invoice = await readyInvoice();
+    await request(`/api/invoices/${invoice.id}/pdf`, { method: 'POST' });
+    const first = invoiceRow(invoice.id);
+
+    const response = await request(`/api/invoices/${invoice.id}/pdf?reissue=1`, { method: 'POST' });
+    expect(response.status).toBe(200);
+    expect(renderState.count).toBe(2);
+
+    const second = invoiceRow(invoice.id);
+    expect(second.issued_hash).not.toBe(first.issued_hash);
+    expect(store.has(first.issued_pdf_key!)).toBe(true);
+    expect(store.has(second.issued_pdf_key!)).toBe(true);
+
+    const actions = db.prepare("SELECT action FROM audit_log WHERE entity = 'invoice' ORDER BY id").all() as unknown as {
+      action: string;
+    }[];
+    expect(actions.filter((row) => row.action === 'issue').length).toBe(2);
+  });
+
+  it('宛名が空なら発行しない', async () => {
+    const created = (await (await request('/api/invoices', { method: 'POST' })).json()) as { id: number };
+    const response = await request(`/api/invoices/${created.id}/pdf`, { method: 'POST' });
+    expect(response.status).toBe(400);
+    expect(renderState.count).toBe(0);
+  });
+});
