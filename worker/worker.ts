@@ -376,7 +376,6 @@ app.post('/api/account/password', async (c) => {
 });
 
 app.put('/api/settings', async (c) => {
-  if (!(await requireAdmin(c))) return c.json({ error: '設定の変更は管理者のみできます' }, 403);
   const body = await readJson(c);
   const patch: Partial<Settings> = {
     company_name: str(body.company_name, 200),

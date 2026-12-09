@@ -5,3 +5,6 @@ data/
 .wrangler/
 .dev.vars
 .pi-lens.json
+tmp-*.mjs
+tmp-*.ts
+verify-out.txt
