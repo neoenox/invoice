@@ -295,8 +295,47 @@ npx wrangler d1 execute invoice --remote --file=dump.sql
 
 ## バックアップ
 
-D1 の Time Travel（Freeは7日）に加えて、必要なら:
+### 自動バックアップ（推奨）
+
+`scripts/backup.mjs` が D1 と KV（ロゴ・印影・発行済み PDF）を、日時フォルダにまとめて書き出す。
 
 ```bash
-npx wrangler d1 export invoice --remote --output=backup.sql
+npm run backup -- --out D:/backups/invoice --keep 14
+# 実行内容の確認だけ（wrangler は呼ばない）
+npm run backup -- --out D:/backups/invoice --dry-run
+# ローカル開発用（wrangler dev の D1/KV）
+npm run backup -- --out D:/backups/invoice --local
 ```
+
+- 出力: `invoice.sql`（D1 ダンプ）、`kv/…`（KV のキーごとのファイル）、`manifest.json`（件数と SHA-256）
+- リポジトリの中で `--out` を指定すると拒否する（データをコミットしないため）
+- 認証は `npx wrangler login` か、`CLOUDFLARE_API_TOKEN` / `CLOUDFLARE_ACCOUNT_ID`
+- `--keep`（既定14）を超えた古い世代は、成功後に削除する
+
+日次実行の例:
+
+```text
+# Windows（タスクスケジューラ）
+node E:\invoice\scripts\backup.mjs --out D:\backups\invoice --keep 14
+
+# cron（毎日 3:00）
+0 3 * * * cd /path/to/invoice && node scripts/backup.mjs --out /backups/invoice --keep 14 >> /var/log/invoice-backup.log 2>&1
+```
+
+### 復旧手順（四半期に1回は訓練する）
+
+1. スクラッチの D1 を作る: `npx wrangler d1 create invoice-restore`
+2. マイグレーションを適用: `npx wrangler d1 migrations apply invoice-restore --remote`（`wrangler.jsonc` に一時的に binding を足すか、`--config` で別設定を使う）
+3. ダンプを投入: `npx wrangler d1 execute invoice-restore --remote --file=backup/invoice.sql`
+4. 件数を突き合わせる: `SELECT (SELECT COUNT(*) FROM invoices), (SELECT COUNT(*) FROM invoice_lines), (SELECT COUNT(*) FROM customers), (SELECT COUNT(*) FROM items);`
+5. KV を戻す: `npx wrangler kv key put <key> --path <file> --namespace-id <id> --remote`（`kv/` 配下のファイルをキーに戻す）
+6. 問題なければ `wrangler.jsonc` の `database_id` / KV の `id` を切り替えて再デプロイ
+
+- 第一手段は D1 Time Travel（Free は7日）。`npx wrangler d1 time-travel restore invoice --bookmark <id>`（または `--timestamp`）で戻せる。
+- 目標: RPO 24時間（日次バックアップ）、RTO 1時間（スクラッチへ復元して切り替えるまで）。
+
+### 注意
+
+- バックアップには個人情報・取引情報が入る。暗号化したディスクか、自分だけが読めるクラウドに置く。
+- **公開リポジトリの GitHub Actions Artifacts には上げない**（誰でも取得できる）。CI で退避するなら R2 などの非公開ストレージと暗号化を使う。
+- 復旧訓練をしたら、日付・かかった時間・件数をこの README か運用メモに残す。

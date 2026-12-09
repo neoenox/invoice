@@ -11,6 +11,7 @@
     "test": "vitest run",
     "typecheck": "tsc --noEmit && tsc -p worker/tsconfig.json",
     "db:local": "wrangler d1 migrations apply invoice --local",
+    "backup": "node scripts/backup.mjs",
     "password:reset": "node scripts/reset-password.mjs",
     "dev:worker": "wrangler dev",
     "deploy:fonts": "wrangler deploy -c wrangler.fonts.jsonc",
