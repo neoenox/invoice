@@ -1,0 +1,17 @@
+signup X(admin): 201
+X create invoice: 500 id=undefined number=undefined
+X list: 0
+Y approved: 200
+Y list (should be 0): 0
+Y GET X's invoice: 404
+Y create invoice: 500 id=undefined number=undefined
+Y list (should be 1): 0
+X list (should be 1): 0
+X GET Y's invoice: 404
+X delete Y's invoice: 404
+X settings: アルファ商事
+Y settings: 
+X customers: 1
+Y customers: 0
+X items: 1
+Y items: 0
