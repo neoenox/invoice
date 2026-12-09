@@ -25,6 +25,7 @@ function firstRow(sql: string, args: unknown[], users: FakeUser[]) {
     const user = users.find((candidate) => candidate.id === id);
     if (!user) return null;
     if (/SELECT status/.test(sql)) return { status: user.status };
+    if (/SELECT id, status/.test(sql)) return { id: user.id, status: user.status };
     if (/SELECT id, email/.test(sql)) {
       return { id: user.id, email: `user${user.id}@example.com`, created_at: '2026-01-01', role: 'admin', status: user.status };
     }
