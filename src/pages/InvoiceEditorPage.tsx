@@ -25,6 +25,8 @@ export function InvoiceEditorPage({ id }: { id: number }) {
   const [saveState, setSaveState] = useState('idle');
   const [savedAt, setSavedAt] = useState('');
   const [exporting, setExporting] = useState(false);
+  /** スマホ幅で「入力」と「プレビュー」を切り替える（PCでは常に両方表示）。 */
+  const [pane, setPane] = useState<'form' | 'preview'>('form');
   const skipSave = useRef(true);
   const draftRef = useRef<Draft | null>(null);
   draftRef.current = draft;
@@ -193,6 +195,26 @@ export function InvoiceEditorPage({ id }: { id: number }) {
           {draft.status === 'issued' ? '発行済み' : '下書き'}
         </span>
         <SaveState state={saveState} savedAt={savedAt} />
+        <div className="pane-switch" role="tablist" aria-label="表示の切替">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={pane === 'form'}
+            className={pane === 'form' ? 'on' : ''}
+            onClick={() => setPane('form')}
+          >
+            入力
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={pane === 'preview'}
+            className={pane === 'preview' ? 'on' : ''}
+            onClick={() => setPane('preview')}
+          >
+            プレビュー
+          </button>
+        </div>
         <button
           type="button"
           className="btn btn-primary"
@@ -206,7 +228,7 @@ export function InvoiceEditorPage({ id }: { id: number }) {
 
       {error && <div className="error-banner">{error}</div>}
 
-      <div className="editor-body">
+      <div className={`editor-body pane-${pane}`}>
         <div className="editor-form">
           <section className="section">
             <div className="section-head">
@@ -454,7 +476,9 @@ export function InvoiceEditorPage({ id }: { id: number }) {
           </section>
         </div>
 
-        <PreviewPane html={html} />
+        <div className="editor-preview">
+          <PreviewPane html={html} />
+        </div>
       </div>
     </div>
   );

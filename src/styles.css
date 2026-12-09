@@ -161,6 +161,10 @@ a {
   overflow: hidden;
 }
 
+.pane-switch {
+  display: none;
+}
+
 /* ---------- ページ共通 ---------- */
 .page {
   padding: 22px 26px 40px;
@@ -859,26 +863,84 @@ select.input {
     width: 100%;
   }
 
-  /* エディタはページ全体を縦スクロールにする */
+  .pane-switch {
+    display: flex;
+    gap: 2px;
+    margin-left: auto;
+    padding: 2px;
+    border-radius: 8px;
+    background: #24313f;
+  }
+
+  .pane-switch button {
+    padding: 6px 14px;
+    font-size: 12px;
+    color: #c7d0da;
+    background: none;
+    border: 0;
+    border-radius: 6px;
+  }
+
+  .pane-switch button.on {
+    color: #fff;
+    background: #46586c;
+  }
+
+  /* 入力とプレビューを切り替えて1画面に収める */
+  .app {
+    min-height: 100dvh;
+  }
+
   .main-editor {
+    flex: 1;
     height: auto;
-    overflow: visible;
+    min-height: 0;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .editor-shell {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .editor-body {
+    flex: 1;
+    min-height: 0;
+    display: block;
+    overflow: hidden;
   }
 
   .editor-form {
-    overflow: visible;
-    padding: 14px 14px 20px;
+    height: 100%;
+    overflow: auto;
+    padding: 14px 14px 24px;
+  }
+
+  .editor-preview {
+    height: 100%;
+    overflow: hidden;
   }
 
   .editor-form,
+  .editor-preview,
   .preview-pane,
   .section {
     min-width: 0;
   }
 
   .preview-pane {
-    height: 60vh;
+    height: 100%;
     padding: 12px;
+  }
+
+  .editor-body.pane-form .editor-preview,
+  .editor-body.pane-preview .editor-form {
+    display: none;
   }
 }
 
