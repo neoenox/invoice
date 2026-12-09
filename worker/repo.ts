@@ -356,7 +356,50 @@ export async function createInvoice(db: D1Database, owner: number, issueDate = t
   return (await getInvoice(db, owner, id))!;
 }
 
-/** 請求書を保存する。明細の入れ替えと監査ログを1トランザクション（D1 batch）で行う。 */
+/**
+ * 発行済みの請求書を内容変更して保存しようとしたときのエラー。
+ * HTTP への変換（409）は呼び出し側（worker.ts）で行う。
+ */
+export class InvoiceLockedError extends Error {
+  constructor() {
+    super('発行済みの請求書は変更できません。訂正する場合は複製してください。');
+    this.name = 'InvoiceLockedError';
+  }
+}
+
+/**
+ * 発行済みでも保存してよいか（＝内容が変わっていないか）を判定するための正規化。
+ * 明細は順序も比較対象にする。status は発行の判定に含めない（サーバー側で維持する）。
+ */
+function invoiceContent(input: InvoiceInput): string {
+  return JSON.stringify([
+    input.number,
+    input.issue_date,
+    input.due_date,
+    [
+      input.customer.name,
+      input.customer.department,
+      input.customer.honorific,
+      input.customer.postal_code,
+      input.customer.address,
+      input.customer.email,
+    ],
+    input.note,
+    input.lines.map((line) => [
+      line.item_id ?? null,
+      line.name,
+      line.quantity_milli,
+      line.unit,
+      line.unit_price,
+      line.tax_rate,
+    ]),
+  ]);
+}
+
+/**
+ * 請求書を保存する。明細の入れ替えと監査ログを1トランザクション（D1 batch）で行う。
+ * 発行済みは内容の変更を拒否する（同一内容の保存は no-op）。status は保存しない。
+ */
 export async function saveInvoice(
   db: D1Database,
   owner: number,
@@ -365,18 +408,22 @@ export async function saveInvoice(
   actor?: string | null,
 ): Promise<Invoice> {
   const before = await getInvoice(db, owner, id);
+  if (before?.status === 'issued') {
+    // PDF 出力直後の自動保存は内容が同じなので通す（409 にしない）。
+    if (invoiceContent(before) !== invoiceContent(input)) throw new InvoiceLockedError();
+    return before;
+  }
   const now = new Date().toISOString();
   await db.batch([
     db
       .prepare(
-        `UPDATE invoices SET number = ?, issue_date = ?, due_date = ?, status = ?, customer_json = ?, note = ?, updated_at = ?
+        `UPDATE invoices SET number = ?, issue_date = ?, due_date = ?, customer_json = ?, note = ?, updated_at = ?
          WHERE id = ? AND owner_id = ?`,
       )
       .bind(
         input.number,
         input.issue_date,
         input.due_date,
-        input.status,
         JSON.stringify(input.customer),
         input.note,
         now,
@@ -385,7 +432,8 @@ export async function saveInvoice(
       ),
     db.prepare('DELETE FROM invoice_lines WHERE invoice_id = ?').bind(id),
     ...insertLines(db, id, input.lines),
-    auditStatement(db, owner, id, 'update', before, input, actor),
+    // 監査ログには実際に保存された status を残す（input.status は使わない）。
+    auditStatement(db, owner, id, 'update', before, { ...input, status: before?.status ?? 'draft' }, actor),
   ]);
   return (await getInvoice(db, owner, id))!;
 }

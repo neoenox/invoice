@@ -111,6 +111,8 @@ export function InvoiceEditorPage({ id }: { id: number }) {
   }
 
   const update = (patch: Partial<Draft>) => setDraft((current) => (current ? { ...current, ...patch } : current));
+  /** 発行済みは内容を変更できない（サーバーも 409 で拒否する）。訂正は一覧からの複製で行う。 */
+  const isIssued = draft.status === 'issued';
   const updateLine = (index: number, patch: Partial<DraftLine>) =>
     setDraft((current) =>
       current
@@ -251,10 +253,13 @@ export function InvoiceEditorPage({ id }: { id: number }) {
         </button>
       </div>
 
+      {isIssued && (
+        <div className="lock-banner">発行済みのため変更できません。訂正する場合は一覧から複製してください。</div>
+      )}
       {error && <div className="error-banner">{error}</div>}
 
       <div className={`editor-body pane-${pane}`}>
-        <div className="editor-form">
+        <fieldset className="editor-form" disabled={isIssued}>
           <section className="section">
             <div className="section-head">
               <h2>宛先</h2>
@@ -499,7 +504,7 @@ export function InvoiceEditorPage({ id }: { id: number }) {
               onChange={(event) => update({ note: event.target.value })}
             />
           </section>
-        </div>
+        </fieldset>
 
         <div className="editor-preview">
           <PreviewPane html={html} />

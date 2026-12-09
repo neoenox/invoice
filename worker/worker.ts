@@ -595,6 +595,7 @@ app.put('/api/invoices/:id', async (c) => {
   try {
     return c.json(await repo.saveInvoice(c.env.DB, owner, id, input, await actorEmail(c)));
   } catch (error) {
+    if (error instanceof repo.InvoiceLockedError) return c.json({ error: error.message }, 409);
     if (String(error).includes('UNIQUE')) {
       return c.json({ error: `請求書番号 ${input.number} は既に使われています` }, 409);
     }
