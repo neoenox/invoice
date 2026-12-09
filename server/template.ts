@@ -19,11 +19,14 @@ export interface RenderOptions {
   fontHref?: string;
 }
 
-/** 帳票の税率欄。0% は税区分、8% は軽減税率の目印（※）を付ける。 */
+/**
+ * 帳票の税率欄。0% は税区分、8% は軽減税率の目印（※）を付ける。
+ * 差し込みは呼び出し側で esc しない（ここで個別にエスケープする）。
+ */
 function rateLabel(line: InvoiceLine): string {
-  if (line.tax_rate === 0) return line.tax_category || '非課税';
+  if (line.tax_rate === 0) return esc(line.tax_category || '非課税');
   if (line.tax_rate === 8) return '8%※';
-  return `${line.tax_rate}%`;
+  return `${esc(String(line.tax_rate))}%`;
 }
 
 export function renderInvoiceHtml(invoice: InvoiceInput, settings: Settings, options: RenderOptions = {}): string {
@@ -42,7 +45,7 @@ export function renderInvoiceHtml(invoice: InvoiceInput, settings: Settings, opt
       <td class="c-unit">${esc(line.unit)}</td>
       <td class="c-num">${formatMoney(line.unit_price)}</td>
       <td class="c-num strong">${formatMoney(amount)}</td>
-      <td class="c-rate">${esc(rateLabel(line))}</td>
+      <td class="c-rate">${rateLabel(line)}</td>
     </tr>`;
         })
         .join('\n')
@@ -52,7 +55,7 @@ export function renderInvoiceHtml(invoice: InvoiceInput, settings: Settings, opt
     .filter((group) => group.rate > 0)
     .map(
       (group) =>
-        `<tr><th>消費税（${group.rate}%）</th><td>${formatMoney(group.tax)}</td></tr>`,
+        `<tr><th>消費税（${esc(String(group.rate))}%）</th><td>${formatMoney(group.tax)}</td></tr>`,
     )
     .join('');
 
@@ -179,8 +182,8 @@ export function renderInvoiceHtml(invoice: InvoiceInput, settings: Settings, opt
     </div>
     <table class="meta">
       <tr><th>請求書番号</th><td>${esc(invoice.number)}</td></tr>
-      <tr><th>発行日</th><td>${formatDateJa(invoice.issue_date)}</td></tr>
-      <tr><th>支払期限</th><td>${formatDateJa(invoice.due_date)}</td></tr>
+      <tr><th>発行日</th><td>${esc(formatDateJa(invoice.issue_date))}</td></tr>
+      <tr><th>支払期限</th><td>${esc(formatDateJa(invoice.due_date))}</td></tr>
     </table>
   </div>
 
