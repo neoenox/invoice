@@ -265,6 +265,7 @@ select.input {
 }
 
 .form-row {
+  flex-wrap: wrap;
   display: flex;
   gap: 10px;
   align-items: flex-end;
@@ -742,7 +743,26 @@ select.input {
   font-size: 11px;
 }
 
-@media (max-width: 1100px) {
+
+/* ================= レスポンシブ ================= */
+
+/* 表はどの幅でもはみ出さず横スクロールで見せる */
+.table-scroll,
+.lines-scroll {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* 1) 広い画面: 本文が間延びしないよう中央に寄せる */
+@media (min-width: 1440px) {
+  .page {
+    max-width: 1320px;
+    margin-inline: auto;
+  }
+}
+
+/* 2) 狭いデスクトップ / タブレット横: エディタを縦積みに */
+@media (max-width: 1180px) {
   .editor-body {
     grid-template-columns: 1fr;
     grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
@@ -758,80 +778,8 @@ select.input {
   }
 }
 
-.link-button {
-  border: 0;
-  background: none;
-  padding: 0;
-  color: var(--accent);
-  font: inherit;
-  font-weight: 600;
-  cursor: pointer;
-  text-align: left;
-}
-
-.link-button:hover {
-  text-decoration: underline;
-}
-
-.toolbar .input {
-  flex: none;
-}
-
-.toolbar select.input {
-  width: 150px;
-}
-
-/* サインイン / 初回登録 */
-.auth-wrap {
-  min-height: 100vh;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 24px;
-}
-
-.auth-card {
-  width: min(380px, 100%);
-  background: #fff;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  padding: 28px;
-  box-shadow: 0 2px 16px rgba(26, 31, 38, 0.08);
-}
-
-.auth-brand {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-weight: 700;
-  margin-bottom: 6px;
-}
-
-.auth-lead {
-  margin: 0 0 18px;
-  font-size: 12px;
-}
-
-.auth-submit {
-  width: 100%;
-  margin-top: 4px;
-  padding: 11px;
-  font-size: 15px;
-}
-
-/* パスワード欄は英語入力であることをブラウザに示す */
-.input-password {
-  ime-mode: inactive;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  letter-spacing: 0.05em;
-}
-
-/* ---------- スマホ（〜820px） ---------- */
-@media (max-width: 820px) {
-  .app {
-    flex-direction: column;
-  }
-
+/* 3) タブレット / 狭いウィンドウ: サイドバーを上部ナビへ */
+@media (max-width: 920px) {
   .sidebar {
     width: auto;
     height: auto;
@@ -891,7 +839,7 @@ select.input {
   }
 
   .page {
-    padding: 14px 12px 48px;
+    padding: 18px 16px 48px;
   }
 
   .page-head,
@@ -907,12 +855,45 @@ select.input {
     width: 100%;
   }
 
+  /* エディタはページ全体を縦スクロールにする */
+  .main-editor {
+    height: auto;
+    overflow: visible;
+  }
+
+  .editor-form {
+    overflow: visible;
+    padding: 14px 14px 20px;
+  }
+
+  .editor-form,
+  .preview-pane,
+  .section {
+    min-width: 0;
+  }
+
+  .preview-pane {
+    height: 60vh;
+    padding: 12px;
+  }
+}
+
+/* 4) スマホ: 入力の使い勝手 */
+@media (max-width: 640px) {
+  .page {
+    padding: 14px 12px 48px;
+  }
+
+  .sidebar {
+    padding: 0 8px;
+  }
+
   .field,
   .field-fixed {
     width: 100%;
   }
 
-  /* iOS の自動ズームを避けるため 16px 以上にする */
+  /* iOS の自動ズームを避けるため 16px 以上 */
   .input,
   select.input,
   textarea {
@@ -928,43 +909,8 @@ select.input {
     min-height: 34px;
   }
 
-  /* 表は横スクロールで見せる */
-  .table-scroll,
-  .lines-scroll {
-    overflow-x: auto;
-    -webkit-overflow-scrolling: touch;
-  }
-
   .table {
     min-width: 520px;
-  }
-
-  /* エディタはページ全体を縦スクロールにする */
-  .main-editor {
-    height: auto;
-    overflow: visible;
-  }
-
-  .editor-body {
-    grid-template-columns: 1fr;
-    grid-template-rows: auto auto;
-  }
-
-  /* グリッド項目の min-width:auto を打ち消す（表の min-width でページが横に広がるのを防ぐ） */
-  .editor-form,
-  .preview-pane,
-  .section {
-    min-width: 0;
-  }
-
-  .editor-form {
-    overflow: visible;
-    padding: 12px 12px 20px;
-  }
-
-  .preview-pane {
-    height: 55vh;
-    padding: 10px;
   }
 
   .lines-input {
