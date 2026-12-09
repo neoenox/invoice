@@ -890,6 +890,20 @@ select.input {
 
   .sidebar {
     padding: 0 8px;
+    gap: 6px;
+  }
+
+  /* 幅が厳しいのでロゴ文字を隠してタブの表示領域を稼ぐ */
+  .brand-text {
+    display: none;
+  }
+
+  .nav a {
+    padding: 12px 8px;
+  }
+
+  .sidebar-foot {
+    gap: 8px;
   }
 
   .field,
