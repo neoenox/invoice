@@ -926,8 +926,13 @@ select.input {
     font-size: 11px;
   }
 
-  .sidebar-foot .sidebar-user {
+  /* スマホではメール文字だけ隠し、アカウントへの入口は残す */
+  .sidebar-foot .who {
     display: none;
+  }
+
+  .sidebar-foot .sidebar-user {
+    padding: 4px;
   }
 
   .page {
