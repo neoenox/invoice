@@ -61,6 +61,10 @@ jobs:
       - name: Install
         run: rm -f package-lock.json && npm install --no-audit --no-fund
 
+      - name: Build
+        # check ジョブとはファイルを共有しないため、ここでも dist を作る
+        run: npm run build
+
       - name: Apply D1 migrations
         run: npx wrangler d1 migrations apply invoice --remote
 
