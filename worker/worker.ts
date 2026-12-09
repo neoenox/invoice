@@ -10,10 +10,12 @@ import {
   TAX_RATES,
   HttpError,
   int,
+  isValidRegistrationNo,
   normalizeCustomer,
   normalizeCustomerPatch,
   normalizeInvoice,
   normalizeItemPatch,
+  normalizeRegistrationNo,
   str,
 } from '../shared/validate';
 import { renderInvoiceHtml } from '../server/template';
@@ -413,12 +415,17 @@ app.post('/api/account/password', async (c) => {
 
 app.put('/api/settings', async (c) => {
   const body = await readJson(c);
+  const registrationNo = normalizeRegistrationNo(body.registration_no);
+  // 空欄は「未登録事業者」として許す。非空なら T + 13桁だけ受け付ける（issue #20）。
+  if (registrationNo && !isValidRegistrationNo(registrationNo)) {
+    throw new HttpError(400, '登録番号は「T」+ 13桁の数字で入力してください');
+  }
   const patch: Partial<Settings> = {
     company_name: str(body.company_name, 200),
     address: str(body.address, 500),
     tel: str(body.tel, 50),
     email: str(body.email, 200),
-    registration_no: str(body.registration_no, 20),
+    registration_no: registrationNo,
     bank_info: str(body.bank_info, 1000),
     default_note: str(body.default_note, 2000),
   };
@@ -529,7 +536,7 @@ app.get('/api/invoices/export', async (c) => {
     str(c.req.query('status'), 10),
   );
 
-  const header = ['請求書番号', '顧客名', '発行日', '支払期限', '状態', '品目', '数量', '単位', '単価', '金額', '税率(%)'];
+  const header = ['請求書番号', '顧客名', '発行日', '支払期限', '状態', '品目', '数量', '単位', '単価', '金額', '税率(%)', '税区分'];
   const lines = [header.map(csvCell).join(',')];
   for (const row of rows) {
     lines.push(
@@ -545,6 +552,7 @@ app.get('/api/invoices/export', async (c) => {
         row.unit_price,
         row.amount,
         row.tax_rate,
+        row.tax_rate === 0 ? row.tax_category || '非課税' : '',
       ]
         .map(csvCell)
         .join(','),

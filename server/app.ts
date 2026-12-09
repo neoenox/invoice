@@ -10,10 +10,12 @@ import {
   TAX_RATES,
   HttpError,
   int,
+  isValidRegistrationNo,
   normalizeCustomer,
   normalizeCustomerPatch,
   normalizeInvoice,
   normalizeItemPatch,
+  normalizeRegistrationNo,
   str,
 } from '../shared/validate';
 import { backupDaily, openDb } from './db';
@@ -107,12 +109,17 @@ export function createApp(dataDir: string): AppContext {
 
   app.put('/api/settings', (req, res) => {
     const body = (req.body ?? {}) as Record<string, unknown>;
+    const registrationNo = normalizeRegistrationNo(body.registration_no);
+    // 空欄は「未登録事業者」として許す。非空なら T + 13桁だけ受け付ける（issue #20）。
+    if (registrationNo && !isValidRegistrationNo(registrationNo)) {
+      throw new HttpError(400, '登録番号は「T」+ 13桁の数字で入力してください');
+    }
     const patch: Partial<Settings> = {
       company_name: str(body.company_name, 200),
       address: str(body.address, 500),
       tel: str(body.tel, 50),
       email: str(body.email, 200),
-      registration_no: str(body.registration_no, 20),
+      registration_no: registrationNo,
       bank_info: str(body.bank_info, 1000),
       default_note: str(body.default_note, 2000),
     };

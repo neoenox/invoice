@@ -123,6 +123,9 @@ export function SettingsPage() {
               onChange={(event) => patch('registration_no', event.target.value)}
             />
           </label>
+          <p className="hint">
+            「T」+ 13桁。未登録なら空欄にすると、帳票に「未登録事業者」と出ます。
+          </p>
         </div>
         <label className="field">
           <span>住所</span>

@@ -38,6 +38,7 @@ interface LineRow {
   unit: string;
   unit_price: number;
   tax_rate: number;
+  tax_category: string | null;
 }
 
 export const EMPTY_CUSTOMER: CustomerSnapshot = {
@@ -251,6 +252,7 @@ function toLine(row: LineRow): InvoiceLine {
     unit: row.unit,
     unit_price: row.unit_price,
     tax_rate: row.tax_rate,
+    tax_category: row.tax_category ?? '',
   };
 }
 
@@ -291,8 +293,8 @@ async function existingNumbers(db: D1Database, owner: number): Promise<string[]>
 
 function insertLines(db: D1Database, invoiceId: number, lines: InvoiceLine[]) {
   const statement = db.prepare(
-    `INSERT INTO invoice_lines (invoice_id, position, item_id, name, quantity_milli, unit, unit_price, tax_rate)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO invoice_lines (invoice_id, position, item_id, name, quantity_milli, unit, unit_price, tax_rate, tax_category)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
   return lines.map((line, index) =>
     statement.bind(
@@ -304,6 +306,7 @@ function insertLines(db: D1Database, invoiceId: number, lines: InvoiceLine[]) {
       line.unit,
       line.unit_price,
       line.tax_rate,
+      line.tax_category ?? '',
     ),
   );
 }
@@ -575,6 +578,7 @@ interface SummaryRow {
   unit: string | null;
   unit_price: number | null;
   tax_rate: number | null;
+  tax_category: string | null;
 }
 
 function escapeLike(text: string): string {
@@ -605,7 +609,7 @@ export async function listInvoices(
 
   const sql = `SELECT i.id, i.number, i.issue_date, i.due_date, i.status, i.customer_json,
                       l.id AS line_id, l.item_id, l.name AS line_name, l.quantity_milli, l.unit,
-                      l.unit_price, l.tax_rate
+                      l.unit_price, l.tax_rate, l.tax_category
                FROM invoices i
                LEFT JOIN invoice_lines l ON l.invoice_id = i.id
                WHERE ${where.join(' AND ')}
@@ -631,6 +635,7 @@ export async function listInvoices(
         unit: row.unit ?? '',
         unit_price: row.unit_price ?? 0,
         tax_rate: row.tax_rate ?? 0,
+        tax_category: row.tax_category ?? '',
       });
     }
   }
@@ -668,6 +673,7 @@ export interface ExportRow {
   unit_price: number;
   amount: number;
   tax_rate: number;
+  tax_category: string;
 }
 
 /**
@@ -693,7 +699,7 @@ export async function exportRows(
   }
 
   const sql = `SELECT i.number, i.issue_date, i.due_date, i.status, i.customer_json,
-                      l.name AS line_name, l.quantity_milli, l.unit, l.unit_price, l.tax_rate
+                      l.name AS line_name, l.quantity_milli, l.unit, l.unit_price, l.tax_rate, l.tax_category
                FROM invoices i
                LEFT JOIN invoice_lines l ON l.invoice_id = i.id
                WHERE ${where.join(' AND ')}
@@ -710,6 +716,7 @@ export async function exportRows(
     unit: string | null;
     unit_price: number | null;
     tax_rate: number | null;
+    tax_category: string | null;
   }>(await db.prepare(sql).bind(...params).all());
 
   return joined.map((row) => {
@@ -733,6 +740,7 @@ export async function exportRows(
       unit_price: unitPrice,
       amount: Math.floor((quantityMilli * unitPrice) / 1000),
       tax_rate: row.tax_rate ?? 0,
+      tax_category: row.tax_category ?? '',
     };
   });
 }

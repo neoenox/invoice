@@ -1,5 +1,5 @@
 import { computeTotals, formatDateJa, formatMoney, formatQuantity, lineAmount } from '../shared/calc';
-import type { InvoiceInput, Settings } from '../shared/types';
+import type { InvoiceInput, InvoiceLine, Settings } from '../shared/types';
 
 function esc(value: string): string {
   return value
@@ -19,6 +19,13 @@ export interface RenderOptions {
   fontHref?: string;
 }
 
+/** 帳票の税率欄。0% は税区分、8% は軽減税率の目印（※）を付ける。 */
+function rateLabel(line: InvoiceLine): string {
+  if (line.tax_rate === 0) return line.tax_category || '非課税';
+  if (line.tax_rate === 8) return '8%※';
+  return `${line.tax_rate}%`;
+}
+
 export function renderInvoiceHtml(invoice: InvoiceInput, settings: Settings, options: RenderOptions = {}): string {
   const totals = computeTotals(invoice.lines);
   const customer = invoice.customer;
@@ -35,7 +42,7 @@ export function renderInvoiceHtml(invoice: InvoiceInput, settings: Settings, opt
       <td class="c-unit">${esc(line.unit)}</td>
       <td class="c-num">${formatMoney(line.unit_price)}</td>
       <td class="c-num strong">${formatMoney(amount)}</td>
-      <td class="c-rate">${line.tax_rate === 0 ? "非課税" : `${line.tax_rate}%`}</td>
+      <td class="c-rate">${esc(rateLabel(line))}</td>
     </tr>`;
         })
         .join('\n')
@@ -49,8 +56,23 @@ export function renderInvoiceHtml(invoice: InvoiceInput, settings: Settings, opt
     )
     .join('');
 
-  const taxFreeRow = totals.taxGroups.some((group) => group.rate === 0)
-    ? `<tr><th>非課税対象</th><td>${formatMoney(totals.taxGroups.find((group) => group.rate === 0)!.base)}</td></tr>`
+  // 0% の明細は税区分ごとに分けて表示する（非課税 / 不課税 / 免税 / 対象外）。
+  // 区分が未設定の既存データは「非課税」としてまとめる。
+  const taxFreeByCategory = new Map<string, number>();
+  for (const line of invoice.lines) {
+    if (line.tax_rate !== 0) continue;
+    const category = line.tax_category || '非課税';
+    taxFreeByCategory.set(
+      category,
+      (taxFreeByCategory.get(category) ?? 0) + lineAmount(line.quantity_milli, line.unit_price),
+    );
+  }
+  const taxFreeRows = [...taxFreeByCategory]
+    .map(([category, base]) => `<tr><th>${esc(category)}対象</th><td>${formatMoney(base)}</td></tr>`)
+    .join('');
+
+  const reducedRateNote = invoice.lines.some((line) => line.tax_rate === 8)
+    ? '<div class="fine">※ は軽減税率（8%）対象の品目です。</div>'
     : '';
 
   const logoUrl = settings.logo_file ? (options.logoUrl ?? `/assets/${settings.logo_file}`) : null;
@@ -171,7 +193,7 @@ export function renderInvoiceHtml(invoice: InvoiceInput, settings: Settings, opt
       ${logo}
       <div class="from-name">${esc(settings.company_name)}</div>
       ${fromLines.join('\n      ')}
-      ${settings.registration_no ? `<div class="reg">登録番号：${esc(settings.registration_no)}</div>` : ''}
+      ${settings.registration_no ? `<div class="reg">登録番号：${esc(settings.registration_no)}</div>` : '<div class="reg">未登録事業者</div>'}
       ${hanko}
     </div>
   </div>
@@ -204,12 +226,13 @@ export function renderInvoiceHtml(invoice: InvoiceInput, settings: Settings, opt
       <div class="note">${invoice.note ? `<div class="h">備考</div>${esc(invoice.note)}` : ''}</div>
       ${settings.bank_info ? `<div class="bank"><div class="h">お振込先</div>${esc(settings.bank_info)}</div>` : ''}
       ${totals.taxTotal > 0 ? '<div class="fine">※ 消費税は税率ごとに対価額を合計し、1円未満を切り捨てております。</div>' : ''}
+      ${reducedRateNote}
     </div>
     <div class="totals-cell">
       <table class="totals">
         <tr><th>小計（税抜）</th><td>¥${formatMoney(totals.subtotal)}</td></tr>
         ${taxRows}
-        ${taxFreeRow}
+        ${taxFreeRows}
         <tr class="grand"><th>合計（税込）</th><td>¥${formatMoney(totals.total)}</td></tr>
       </table>
     </div>

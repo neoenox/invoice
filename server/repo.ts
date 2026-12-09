@@ -32,6 +32,7 @@ interface LineRow {
   unit: string;
   unit_price: number;
   tax_rate: number;
+  tax_category: string | null;
 }
 
 export const EMPTY_CUSTOMER: CustomerSnapshot = {
@@ -167,6 +168,7 @@ function toLine(row: LineRow): InvoiceLine {
     unit: row.unit,
     unit_price: row.unit_price,
     tax_rate: row.tax_rate,
+    tax_category: row.tax_category ?? '',
   };
 }
 
@@ -234,8 +236,8 @@ export function saveInvoice(db: DatabaseSync, id: number, input: InvoiceInput): 
 
     db.prepare('DELETE FROM invoice_lines WHERE invoice_id = ?').run(id);
     const insert = db.prepare(
-      `INSERT INTO invoice_lines (invoice_id, position, item_id, name, quantity_milli, unit, unit_price, tax_rate)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO invoice_lines (invoice_id, position, item_id, name, quantity_milli, unit, unit_price, tax_rate, tax_category)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     input.lines.forEach((line, index) => {
       insert.run(
@@ -247,6 +249,7 @@ export function saveInvoice(db: DatabaseSync, id: number, input: InvoiceInput): 
         line.unit,
         line.unit_price,
         line.tax_rate,
+        line.tax_category ?? '',
       );
     });
     db.exec('COMMIT');
@@ -281,11 +284,21 @@ export function duplicateInvoice(db: DatabaseSync, id: number): Invoice | null {
       );
     const newId = Number(result.lastInsertRowid);
     const insert = db.prepare(
-      `INSERT INTO invoice_lines (invoice_id, position, item_id, name, quantity_milli, unit, unit_price, tax_rate)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO invoice_lines (invoice_id, position, item_id, name, quantity_milli, unit, unit_price, tax_rate, tax_category)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     source.lines.forEach((line, index) => {
-      insert.run(newId, index, line.item_id, line.name, line.quantity_milli, line.unit, line.unit_price, line.tax_rate);
+      insert.run(
+        newId,
+        index,
+        line.item_id,
+        line.name,
+        line.quantity_milli,
+        line.unit,
+        line.unit_price,
+        line.tax_rate,
+        line.tax_category ?? '',
+      );
     });
     db.exec('COMMIT');
     return getInvoice(db, newId);

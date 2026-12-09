@@ -45,6 +45,8 @@ export interface InvoiceLine {
   unit: string;
   unit_price: number;
   tax_rate: number;
+  /** 税率0%のときの区分（非課税 / 不課税 / 免税 / 対象外）。空は非課税扱い。 */
+  tax_category?: string;
 }
 
 export interface InvoiceInput {

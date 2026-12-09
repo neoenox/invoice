@@ -29,7 +29,22 @@ function d1(db: DatabaseSync): D1Database {
       return { meta: { changes: Number(result.changes), last_insert_rowid: undefined, last_row_id: Number(result.lastInsertRowid) } };
     },
   });
-  return { prepare: (sql: string) => statement(sql, []) } as unknown as D1Database;
+  return {
+    prepare: (sql: string) => statement(sql, []),
+    // repo は明細の入れ替えを batch でまとめる。順に実行し、失敗したら巻き戻す。
+    batch: async (statements: { run: () => Promise<unknown> }[]) => {
+      db.exec('BEGIN');
+      try {
+        const results = [];
+        for (const entry of statements) results.push(await entry.run());
+        db.exec('COMMIT');
+        return results;
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
+    },
+  } as unknown as D1Database;
 }
 
 let dir = '';
@@ -312,5 +327,53 @@ describe('クロスサイトからの状態変更を拒否する（#14）', () =
       env(),
     );
     expect(response.status).toBe(200);
+  });
+});
+
+describe('適格請求書の入力（#20）', () => {
+  it('登録番号が T + 13桁でなければ 400', async () => {
+    const userId = addUser('admin@example.com', 'admin');
+    for (const value of ['1234567890123', 'T123', 'T12345678901234', 'X1234567890123']) {
+      const response = await send('PUT', '/api/settings', userId, { registration_no: value });
+      expect(response.status).toBe(400);
+    }
+  });
+
+  it('全角の T と数字は半角に揃えて保存する', async () => {
+    const userId = addUser('admin@example.com', 'admin');
+    const response = await send('PUT', '/api/settings', userId, { registration_no: 'ｔ１２３４５６７８９０１２３' });
+    expect(response.status).toBe(200);
+
+    const row = db.prepare('SELECT registration_no FROM user_settings WHERE user_id = ?').get(userId) as unknown as {
+      registration_no: string;
+    };
+    expect(row.registration_no).toBe('T1234567890123');
+  });
+
+  it('空の登録番号は許す（未登録事業者）', async () => {
+    const userId = addUser('admin@example.com', 'admin');
+    expect((await send('PUT', '/api/settings', userId, { registration_no: '' })).status).toBe(200);
+  });
+
+  it('0% の税区分は保存し、課税行の税区分は空に揃える', async () => {
+    const userId = addUser('admin@example.com', 'admin');
+    const created = (await (await send('POST', '/api/invoices', userId)).json()) as { id: number; number: string };
+
+    const saved = await send('PUT', `/api/invoices/${created.id}`, userId, {
+      number: created.number,
+      issue_date: '2026-12-08',
+      customer: { name: 'テスト' },
+      lines: [
+        { name: '免税品', quantity_milli: 1000, unit_price: 1000, tax_rate: 0, tax_category: '免税' },
+        { name: '課税品', quantity_milli: 1000, unit_price: 1000, tax_rate: 10, tax_category: '免税' },
+        { name: '不正な区分', quantity_milli: 1000, unit_price: 1000, tax_rate: 0, tax_category: 'でたらめ' },
+      ],
+    });
+    expect(saved.status).toBe(200);
+
+    const fetched = (await (await send('GET', `/api/invoices/${created.id}`, userId)).json()) as {
+      lines: { name: string; tax_category?: string }[];
+    };
+    expect(fetched.lines.map((line) => line.tax_category)).toEqual(['免税', '', '']);
   });
 });
