@@ -7,13 +7,10 @@ import { verifyAccess } from './auth';
 import type { Env } from './env';
 import { gate, clearSessionCookie, sessionCookie, sessionUserId } from './gate';
 import {
-  addAllowedEmail,
+  approveUser,
   clearFailures,
   createUser,
   deleteUser,
-  isEmailAllowed,
-  listAllowedEmails,
-  removeAllowedEmail,
   findUser,
   listUsers,
   passwordProblem,
@@ -26,6 +23,7 @@ import {
   verifyPassword,
   type UserRole,
   type UserRow,
+  type UserStatus,
 } from './users';
 import { PdfUnavailableError, renderPdf } from './pdf';
 import * as repo from './repo';
@@ -212,11 +210,18 @@ app.get('/api/auth/status', async (c) => {
   const users = await userCount(c.env.DB);
   const id = await sessionUserId(c);
   let email: string | null = null;
+  let role: UserRole | null = null;
+  let status: UserStatus | null = null;
   if (id) {
-    const row = await c.env.DB.prepare('SELECT email FROM users WHERE id = ?').bind(id).first<{ email: string }>();
+    const row = await c.env.DB
+      .prepare('SELECT email, role, status FROM users WHERE id = ?')
+      .bind(id)
+      .first<{ email: string; role: UserRole; status: UserStatus }>();
     email = row?.email ?? null;
+    role = row?.role ?? null;
+    status = row?.status ?? null;
   }
-  return c.json({ hasUser: users > 0, signedIn: Boolean(email), email });
+  return c.json({ hasUser: users > 0, signedIn: Boolean(email), email, role, status });
 });
 
 app.post('/api/auth/login', async (c) => {
@@ -255,22 +260,17 @@ app.post('/api/auth/signup', async (c) => {
     return c.json({ error: 'このメールアドレスは登録済みです。サインインしてください。' }, 409);
   }
 
-  // トークン付き = 管理者、トークンなし = 許可されたメールのみ一般ユーザーとして登録できる
+  // トークン付き = 管理者として即有効、トークンなし = 一般ユーザー（管理者の承認待ち）
   const hasToken = Boolean(c.env.SETUP_TOKEN) && safeEqual(token, c.env.SETUP_TOKEN ?? '');
-  const firstUser = (await userCount(c.env.DB)) === 0;
-  let role: UserRole = 'user';
-  if (hasToken) {
-    role = 'admin';
-  } else if (firstUser) {
+  if ((await userCount(c.env.DB)) === 0 && !hasToken) {
     return c.json({ error: '最初の登録には初期設定用のトークンが必要です' }, 403);
-  } else if (!(await isEmailAllowed(c.env.DB, email))) {
-    return c.json({ error: 'このメールアドレスは許可されていません。管理者に追加を依頼してください。' }, 403);
   }
+  const role: UserRole = hasToken ? 'admin' : 'user';
+  const status: UserStatus = hasToken ? 'active' : 'pending';
 
-  const id = await createUser(c.env.DB, c.env.PASSWORD_PEPPER, email, password, role);
-  if (!hasToken) await removeAllowedEmail(c.env.DB, email);
+  const id = await createUser(c.env.DB, c.env.PASSWORD_PEPPER, email, password, role, status);
   c.header('Set-Cookie', await sessionCookie(c, id));
-  return c.json({ ok: true, email, role }, 201);
+  return c.json({ ok: true, email, role, status }, 201);
 });
 
 app.post('/api/auth/logout', async (c) => {
@@ -315,26 +315,15 @@ app.get('/api/users', async (c) => {
   return c.json({ me: me.id, isAdmin: me.role === 'admin', users: await listUsers(c.env.DB) });
 });
 
-/** 許可メール（管理者のみ）。ここに載っているアドレスだけが自分で登録できる。 */
-app.get('/api/allowed-emails', async (c) => {
+/** 承認（pending → active）。管理者のみ。 */
+app.post('/api/users/:id/approve', async (c) => {
   if (!(await requireAdmin(c))) return c.json({ error: '管理者のみ操作できます' }, 403);
-  return c.json({ emails: await listAllowedEmails(c.env.DB) });
-});
-
-app.post('/api/allowed-emails', async (c) => {
-  if (!(await requireAdmin(c))) return c.json({ error: '管理者のみ操作できます' }, 403);
-  const body = await readJson(c);
-  const email = str(body.email, 200).trim();
-  if (!email.includes('@')) return c.json({ error: 'メールアドレスを確認してください' }, 400);
-  if (await findUser(c.env.DB, email)) return c.json({ error: 'そのメールアドレスは登録済みです' }, 409);
-  await addAllowedEmail(c.env.DB, email);
-  return c.json({ emails: await listAllowedEmails(c.env.DB) }, 201);
-});
-
-app.delete('/api/allowed-emails/:email', async (c) => {
-  if (!(await requireAdmin(c))) return c.json({ error: '管理者のみ操作できます' }, 403);
-  await removeAllowedEmail(c.env.DB, decodeURIComponent(c.req.param('email')));
-  return c.json({ emails: await listAllowedEmails(c.env.DB) });
+  const body = await readJson(c).catch(() => ({}) as Record<string, unknown>);
+  const role: UserRole = body.role === 'admin' ? 'admin' : 'user';
+  if (!(await approveUser(c.env.DB, int(c.req.param('id')), role))) {
+    return c.json({ error: 'ユーザーが見つかりません' }, 404);
+  }
+  return c.json({ ok: true, users: await listUsers(c.env.DB) });
 });
 
 app.delete('/api/users/:id', async (c) => {
@@ -358,7 +347,7 @@ app.get('/api/account', async (c) => {
   if (!id) return c.json({ error: 'ログインが必要です' }, 401);
   const row = await userById(c.env.DB, id);
   if (!row) return c.json({ error: 'ログインが必要です' }, 401);
-  return c.json({ email: row.email, role: row.role });
+  return c.json({ email: row.email, role: row.role, status: row.status });
 });
 
 app.post('/api/account/password', async (c) => {

@@ -8,6 +8,7 @@ import { InvoiceEditorPage } from './pages/InvoiceEditorPage';
 import { InvoiceListPage } from './pages/InvoiceListPage';
 import { ItemsPage } from './pages/ItemsPage';
 import { SettingsPage } from './pages/SettingsPage';
+import { PendingPage } from './pages/PendingPage';
 import { SignInPage } from './pages/SignInPage';
 import { SignUpPage } from './pages/SignUpPage';
 import { NewInvoiceRedirect } from './pages/NewInvoiceRedirect';
@@ -22,7 +23,7 @@ const NAV = [
 type AuthState =
   | { phase: 'loading' }
   | { phase: 'out'; hasUser: boolean; token: string; mode: 'signin' | 'signup' }
-  | { phase: 'in'; email: string };
+  | { phase: 'in'; email: string; role: 'admin' | 'user'; status: 'active' | 'pending' };
 
 /** 初回登録用トークン（?token=... で渡される）。 */
 function readSetupToken(): string {
@@ -37,7 +38,12 @@ export function App() {
     try {
       const status = await api.authStatus();
       if (status.signedIn && status.email) {
-        setAuth({ phase: 'in', email: status.email });
+        setAuth({
+          phase: 'in',
+          email: status.email,
+          role: status.role ?? 'user',
+          status: status.status ?? 'active',
+        });
         return;
       }
       const token = readSetupToken();
@@ -70,6 +76,10 @@ export function App() {
 
   if (auth.phase === 'loading') {
     return <div className="auth-wrap muted">読み込み中…</div>;
+  }
+
+  if (auth.phase === 'in' && auth.status === 'pending') {
+    return <PendingPage email={auth.email} onSignedOut={() => void refresh()} />;
   }
 
   if (auth.phase === 'out') {

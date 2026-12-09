@@ -75,7 +75,21 @@ export async function gate(c: Context<{ Bindings: Env }>, next: Next): Promise<R
   // 未設定ならローカル開発とみなして通す。
   if (!c.env.PASSWORD_PEPPER || !c.env.SESSION_SECRET) return next();
 
-  if (await sessionUserId(c)) return next();
+  const userId = await sessionUserId(c);
+  if (userId) {
+    // 承認待ち（pending）のユーザーはログインできてもアプリは使えない。
+    const row = await c.env.DB
+      .prepare('SELECT status FROM users WHERE id = ?')
+      .bind(userId)
+      .first<{ status: string }>();
+    if (row && row.status !== 'active') {
+      const apiPath = c.req.path;
+      if (apiPath.startsWith('/api/') && !apiPath.startsWith('/api/auth/')) {
+        return c.json({ error: '管理者の承認待ちです。承認されるまでお待ちください。' }, 403);
+      }
+    }
+    return next();
+  }
 
   const path = c.req.path;
   if (path.startsWith('/api/auth/')) return next();

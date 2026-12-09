@@ -15,6 +15,9 @@ import type { D1Database } from '@cloudflare/workers-types';
 
 export type UserRole = 'admin' | 'user';
 
+/** active = 承認済み（使える） / pending = 登録直後（管理者の承認待ち） */
+export type UserStatus = 'active' | 'pending';
+
 export interface UserRow {
   id: number;
   email: string;
@@ -22,6 +25,7 @@ export interface UserRow {
   password_hash: string;
   created_at: string;
   role: UserRole;
+  status: UserStatus;
 }
 
 const encoder = new TextEncoder();
@@ -131,52 +135,20 @@ export interface UserSummary {
   email: string;
   created_at: string;
   role: UserRole;
+  status: UserStatus;
 }
 
 /** ログインできるユーザーの一覧（パスワード関連は返さない）。 */
 export async function listUsers(db: D1Database): Promise<UserSummary[]> {
   const result = await db
-    .prepare('SELECT id, email, created_at, role FROM users ORDER BY id')
+    .prepare('SELECT id, email, created_at, role, status FROM users ORDER BY id')
     .all<UserSummary>();
   return result.results ?? [];
 }
 
-export interface AllowedEmail {
-  email: string;
-  created_at: string;
-}
-
-/** 登録を許可されているメールアドレス一覧。 */
-export async function listAllowedEmails(db: D1Database): Promise<AllowedEmail[]> {
-  const result = await db
-    .prepare('SELECT email, created_at FROM allowed_emails ORDER BY email')
-    .all<AllowedEmail>();
-  return result.results ?? [];
-}
-
-export async function addAllowedEmail(db: D1Database, email: string): Promise<void> {
-  await db
-    .prepare('INSERT OR IGNORE INTO allowed_emails (email, created_at) VALUES (?, ?)')
-    .bind(normalizeEmail(email), new Date().toISOString())
-    .run();
-}
-
-export async function removeAllowedEmail(db: D1Database, email: string): Promise<void> {
-  await db.prepare('DELETE FROM allowed_emails WHERE email = ?').bind(normalizeEmail(email)).run();
-}
-
-/** このメールアドレスは登録を許可されているか。 */
-export async function isEmailAllowed(db: D1Database, email: string): Promise<boolean> {
-  const row = await db
-    .prepare('SELECT email FROM allowed_emails WHERE email = ?')
-    .bind(normalizeEmail(email))
-    .first<{ email: string }>();
-  return Boolean(row);
-}
-
 export async function userById(db: D1Database, id: number): Promise<UserSummary | null> {
   return db
-    .prepare('SELECT id, email, created_at, role FROM users WHERE id = ?')
+    .prepare('SELECT id, email, created_at, role, status FROM users WHERE id = ?')
     .bind(id)
     .first<UserSummary>();
 }
@@ -194,13 +166,27 @@ export async function createUser(
   email: string,
   password: string,
   role: UserRole = 'user',
+  status: UserStatus = 'pending',
 ): Promise<number> {
   const stored = await hashPassword(pepper, password);
   const result = await db
-    .prepare('INSERT INTO users (email, salt, password_hash, created_at, role) VALUES (?, ?, ?, ?, ?)')
-    .bind(normalizeEmail(email), 'pbkdf2', stored, new Date().toISOString(), role)
+    .prepare('INSERT INTO users (email, salt, password_hash, created_at, role, status) VALUES (?, ?, ?, ?, ?, ?)')
+    .bind(normalizeEmail(email), 'pbkdf2', stored, new Date().toISOString(), role, status)
     .run();
   return Number(result.meta.last_row_id);
+}
+
+/** 承認する（pending → active）。ロールも同時に変えられる。 */
+export async function approveUser(
+  db: D1Database,
+  id: number,
+  role: UserRole = 'user',
+): Promise<boolean> {
+  const result = await db
+    .prepare("UPDATE users SET status = 'active', role = ? WHERE id = ?")
+    .bind(role, id)
+    .run();
+  return result.meta.changes > 0;
 }
 
 /** パスワードを差し替える。 */

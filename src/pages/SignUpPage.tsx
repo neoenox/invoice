@@ -41,14 +41,14 @@ export function SignUpPage({ token, onSignedIn, onNeedSignIn }: Props) {
           <span>初回登録</span>
         </div>
         <p className="muted auth-lead">
-          管理者から許可されたメールアドレスで登録できます。パスワードはご自身で決めてください。
+          メールアドレスとパスワードを登録すると、管理者の承認待ちになります。承認されるとアプリを使えます。
         </p>
 
         {token ? (
           <p className="ok">初期設定用トークンつきで開いています（管理者として登録されます）。</p>
         ) : (
           <p className="hint">
-            まだ許可されていない場合は、管理者にこのメールアドレスの追加を依頼してください。
+            承認されると、次回のサインインからそのまま使えます。
           </p>
         )}
 

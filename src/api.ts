@@ -40,12 +40,14 @@ async function request<T>(url: string, init: RequestInit = {}): Promise<T> {
 }
 
 export type UserRole = 'admin' | 'user';
+export type UserStatus = 'active' | 'pending';
 
 export interface AppUser {
   id: number;
   email: string;
   created_at: string;
   role: UserRole;
+  status: UserStatus;
 }
 
 interface UserList {
@@ -54,14 +56,15 @@ interface UserList {
   users: AppUser[];
 }
 
-export interface AllowedEmail {
-  email: string;
-  created_at: string;
-}
-
 export const api = {
   authStatus: () =>
-    request<{ hasUser: boolean; signedIn: boolean; email: string | null }>('/api/auth/status'),
+    request<{
+      hasUser: boolean;
+      signedIn: boolean;
+      email: string | null;
+      role: UserRole | null;
+      status: UserStatus | null;
+    }>('/api/auth/status'),
   signIn: (email: string, password: string) =>
     request<{ ok: boolean; email: string }>('/api/auth/login', {
       method: 'POST',
@@ -74,7 +77,7 @@ export const api = {
     }),
   signOut: () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
 
-  getAccount: () => request<{ email: string; role: UserRole }>('/api/account'),
+  getAccount: () => request<{ email: string; role: UserRole; status: UserStatus }>('/api/account'),
   changePassword: (current: string, next: string) =>
     request<{ ok: boolean }>('/api/account/password', {
       method: 'POST',
@@ -84,15 +87,10 @@ export const api = {
   listUsers: () => request<UserList>('/api/users'),
   deleteUser: (id: number) => request<UserList>(`/api/users/${id}`, { method: 'DELETE' }),
 
-  listAllowedEmails: () => request<{ emails: AllowedEmail[] }>('/api/allowed-emails'),
-  addAllowedEmail: (email: string) =>
-    request<{ emails: AllowedEmail[] }>('/api/allowed-emails', {
+  approveUser: (id: number, role?: UserRole) =>
+    request<UserList>(`/api/users/${id}/approve`, {
       method: 'POST',
-      body: JSON.stringify({ email }),
-    }),
-  removeAllowedEmail: (email: string) =>
-    request<{ emails: AllowedEmail[] }>(`/api/allowed-emails/${encodeURIComponent(email)}`, {
-      method: 'DELETE',
+      body: JSON.stringify({ role: role ?? 'user' }),
     }),
 
   getSettings: () => request<Settings>('/api/settings'),

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { api, type AllowedEmail, type AppUser, type UserRole } from '../api';
+import { api, type AppUser, type UserRole } from '../api';
 import { PasswordField } from '../components/PasswordField';
 
 export function AccountPage() {
@@ -15,11 +15,9 @@ export function AccountPage() {
   const [users, setUsers] = useState<AppUser[]>([]);
   const [me, setMe] = useState<number | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
-  const [allowed, setAllowed] = useState<AllowedEmail[]>([]);
-  const [newEmail, setNewEmail] = useState('');
   const [userError, setUserError] = useState('');
   const [userMessage, setUserMessage] = useState('');
-  const [adding, setAdding] = useState(false);
+  const [busyId, setBusyId] = useState<number | null>(null);
 
   const loadUsers = useCallback(async () => {
     try {
@@ -27,10 +25,6 @@ export function AccountPage() {
       setUsers(list.users);
       setMe(list.me);
       setIsAdmin(list.isAdmin);
-      if (list.isAdmin) {
-        const emails = await api.listAllowedEmails();
-        setAllowed(emails.emails);
-      }
     } catch (cause) {
       setUserError((cause as Error).message);
     }
@@ -69,31 +63,18 @@ export function AccountPage() {
     }
   };
 
-  const allow = async (event: React.FormEvent) => {
-    event.preventDefault();
+  const approve = async (user: AppUser, asAdmin = false) => {
     setUserError('');
     setUserMessage('');
-    setAdding(true);
+    setBusyId(user.id);
     try {
-      const result = await api.addAllowedEmail(newEmail);
-      setAllowed(result.emails);
-      setUserMessage(`${newEmail} を許可しました。本人がそのアドレスで新規登録してください。`);
-      setNewEmail('');
+      const list = await api.approveUser(user.id, asAdmin ? 'admin' : 'user');
+      setUsers(list.users);
+      setUserMessage(`${user.email} を承認しました（${asAdmin ? '管理者' : '一般ユーザー'}）`);
     } catch (cause) {
       setUserError((cause as Error).message);
     } finally {
-      setAdding(false);
-    }
-  };
-
-  const unallow = async (entry: AllowedEmail) => {
-    setUserError('');
-    setUserMessage('');
-    try {
-      const result = await api.removeAllowedEmail(entry.email);
-      setAllowed(result.emails);
-    } catch (cause) {
-      setUserError((cause as Error).message);
+      setBusyId(null);
     }
   };
 
@@ -110,6 +91,9 @@ export function AccountPage() {
     }
   };
 
+  const pending = users.filter((user) => user.status === 'pending');
+  const active = users.filter((user) => user.status !== 'pending');
+
   return (
     <div className="page">
       <h1 className="page-title">アカウント</h1>
@@ -122,7 +106,7 @@ export function AccountPage() {
         <p className="hint">
           権限: <strong>{role === 'admin' ? '管理者' : '一般ユーザー'}</strong>
           {role === 'admin'
-            ? '（ユーザーの許可・削除、会社情報の変更ができます）'
+            ? '（ユーザーの承認・削除、会社情報の変更ができます）'
             : '（請求書の作成・編集ができます）'}
         </p>
         <div className="form-actions">
@@ -179,33 +163,48 @@ export function AccountPage() {
       {isAdmin ? (
         <>
           <section className="card">
-            <h2 className="card-title">ログインを許可するメールアドレス</h2>
+            <h2 className="card-title">承認待ちのユーザー</h2>
             <p className="hint">
-              ここに追加したアドレスだけが、自分で新規登録できます（パスワードは本人が決めます）。
-              登録が済むと一覧から自動で消えます。
+              新規登録した人はここに並びます。承認すると、その人はサインインしてアプリを使えるようになります。
             </p>
 
-            {allowed.length ? (
+            {pending.length ? (
               <table className="table">
                 <thead>
                   <tr>
                     <th>メールアドレス</th>
-                    <th>追加日</th>
+                    <th>登録日</th>
                     <th />
                   </tr>
                 </thead>
                 <tbody>
-                  {allowed.map((entry) => (
-                    <tr key={entry.email}>
-                      <td>{entry.email}</td>
-                      <td className="muted">{entry.created_at.slice(0, 10)}</td>
-                      <td>
+                  {pending.map((user) => (
+                    <tr key={user.id}>
+                      <td>{user.email}</td>
+                      <td className="muted">{user.created_at.slice(0, 10)}</td>
+                      <td className="actions">
+                        <button
+                          type="button"
+                          className="btn btn-small btn-primary"
+                          disabled={busyId === user.id}
+                          onClick={() => void approve(user)}
+                        >
+                          承認
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-small"
+                          disabled={busyId === user.id}
+                          onClick={() => void approve(user, true)}
+                        >
+                          管理者として承認
+                        </button>
                         <button
                           type="button"
                           className="btn btn-small btn-danger"
-                          onClick={() => void unallow(entry)}
+                          onClick={() => void removeUser(user)}
                         >
-                          取消
+                          拒否
                         </button>
                       </td>
                     </tr>
@@ -213,36 +212,12 @@ export function AccountPage() {
                 </tbody>
               </table>
             ) : (
-              <p className="muted">許可済みのメールアドレスはありません。</p>
+              <p className="muted">承認待ちのユーザーはいません。</p>
             )}
-
-            <form onSubmit={allow}>
-              <div className="form-row">
-                <div className="field">
-                  <label htmlFor="allowed-email">追加するメールアドレス</label>
-                  <input
-                    id="allowed-email"
-                    className="input"
-                    type="email"
-                    autoComplete="off"
-                    value={newEmail}
-                    onChange={(event) => setNewEmail(event.target.value)}
-                    required
-                  />
-                </div>
-              </div>
-              {userError ? <p className="error">{userError}</p> : null}
-              {userMessage ? <p className="ok">{userMessage}</p> : null}
-              <div className="form-actions">
-                <button type="submit" className="btn btn-primary" disabled={adding}>
-                  {adding ? '追加中…' : '許可する'}
-                </button>
-              </div>
-            </form>
           </section>
 
           <section className="card">
-            <h2 className="card-title">登録済みユーザー</h2>
+            <h2 className="card-title">利用中のユーザー</h2>
             <table className="table">
               <thead>
                 <tr>
@@ -253,7 +228,7 @@ export function AccountPage() {
                 </tr>
               </thead>
               <tbody>
-                {users.map((user) => (
+                {active.map((user) => (
                   <tr key={user.id}>
                     <td>
                       {user.email}
@@ -276,6 +251,8 @@ export function AccountPage() {
                 ))}
               </tbody>
             </table>
+            {userError ? <p className="error">{userError}</p> : null}
+            {userMessage ? <p className="ok">{userMessage}</p> : null}
           </section>
         </>
       ) : null}
