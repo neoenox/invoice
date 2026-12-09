@@ -945,6 +945,13 @@ select.input {
     grid-template-rows: auto auto;
   }
 
+  /* グリッド項目の min-width:auto を打ち消す（表の min-width でページが横に広がるのを防ぐ） */
+  .editor-form,
+  .preview-pane,
+  .section {
+    min-width: 0;
+  }
+
   .editor-form {
     overflow: visible;
     padding: 12px 12px 20px;
