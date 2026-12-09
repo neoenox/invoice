@@ -780,6 +780,10 @@ select.input {
 
 /* 3) タブレット / 狭いウィンドウ: サイドバーを上部ナビへ */
 @media (max-width: 920px) {
+  .app {
+    flex-direction: column;
+  }
+
   .sidebar {
     width: auto;
     height: auto;
