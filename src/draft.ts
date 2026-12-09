@@ -9,6 +9,8 @@ export interface DraftLine {
   unit: string;
   unit_price: string;
   tax_rate: number;
+  /** 税率0%のときの区分（非課税 / 不課税 / 免税 / 対象外）。 */
+  tax_category: string;
 }
 
 export interface Draft {
@@ -30,6 +32,7 @@ export function emptyLine(): DraftLine {
     unit: '',
     unit_price: '',
     tax_rate: 10,
+    tax_category: '',
   };
 }
 
@@ -49,6 +52,7 @@ export function toDraft(invoice: Invoice): Draft {
       unit: line.unit,
       unit_price: String(line.unit_price),
       tax_rate: line.tax_rate,
+      tax_category: line.tax_category ?? '',
     })),
   };
 }
@@ -69,6 +73,8 @@ export function toPayload(draft: Draft): InvoiceInput {
       unit: line.unit,
       unit_price: Math.max(0, Math.trunc(Number(line.unit_price) || 0)),
       tax_rate: line.tax_rate,
+      // 税区分は0%の行だけ送る（課税行は空）。
+      tax_category: line.tax_rate === 0 ? line.tax_category : '',
     })),
   };
 }

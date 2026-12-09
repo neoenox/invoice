@@ -59,7 +59,8 @@ CREATE TABLE IF NOT EXISTS invoice_lines (
   quantity_milli INTEGER NOT NULL DEFAULT 0,
   unit TEXT NOT NULL DEFAULT '',
   unit_price INTEGER NOT NULL DEFAULT 0,
-  tax_rate INTEGER NOT NULL DEFAULT 10
+  tax_rate INTEGER NOT NULL DEFAULT 10,
+  tax_category TEXT NOT NULL DEFAULT ''
 );
 
 CREATE INDEX IF NOT EXISTS idx_invoice_lines_invoice ON invoice_lines(invoice_id);
@@ -74,8 +75,19 @@ export function openDb(dataDir: string): DatabaseSync {
   db.exec('PRAGMA busy_timeout = 5000');
   db.exec('PRAGMA foreign_keys = ON');
   db.exec(SCHEMA);
+  // 既存の DB には CREATE TABLE IF NOT EXISTS で列が増えないので、後から足した列はここで補う。
+  addMissingColumns(db);
   db.prepare('INSERT OR IGNORE INTO settings (id) VALUES (1)').run();
   return db;
+}
+
+/** 既存 DB に後から足した列を補う（新規 DB は SCHEMA で作られている）。 */
+function addMissingColumns(db: DatabaseSync): void {
+  // SAFETY: PRAGMA table_info は `name` 列を持つ行を返すが、node:sqlite の戻り値は unknown。
+  const lineColumns = db.prepare('PRAGMA table_info(invoice_lines)').all() as { name: string }[];
+  if (!lineColumns.some((entry) => entry.name === 'tax_category')) {
+    db.exec("ALTER TABLE invoice_lines ADD COLUMN tax_category TEXT NOT NULL DEFAULT ''");
+  }
 }
 
 /** 起動時に1日1回、一貫性のあるDBコピーを取る。直近7世代を保持。 */

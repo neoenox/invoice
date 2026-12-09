@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { formatMoney, lineAmount, parseQuantity } from '../../shared/calc';
 import type { Customer, Item } from '../../shared/types';
+import { TAX_CATEGORIES } from '../../shared/validate';
 import { api } from '../api';
 import { PreviewPane } from '../components/PreviewPane';
 import { downloadBlob } from '../download';
@@ -457,14 +458,34 @@ export function InvoiceEditorPage({ id }: { id: number }) {
                         <select
                           className="cell-input"
                           value={line.tax_rate}
-                          onChange={(event) => updateLine(index, { tax_rate: Number(event.target.value) })}
+                          onChange={(event) => {
+                            const taxRate = Number(event.target.value);
+                            updateLine(index, {
+                              tax_rate: taxRate,
+                              tax_category: taxRate === 0 ? line.tax_category : '',
+                            });
+                          }}
                         >
                           {TAX_RATES.map((rate) => (
                             <option key={rate} value={rate}>
-                              {rate === 0 ? '非課税' : `${rate}%`}
+                              {rate === 8 ? '8%（軽減）' : rate === 0 ? '0%（非課税など）' : `${rate}%`}
                             </option>
                           ))}
                         </select>
+                        {line.tax_rate === 0 && (
+                          <select
+                            className="cell-input"
+                            title="税区分"
+                            value={line.tax_category || '非課税'}
+                            onChange={(event) => updateLine(index, { tax_category: event.target.value })}
+                          >
+                            {TAX_CATEGORIES.map((category) => (
+                              <option key={category} value={category}>
+                                {category}
+                              </option>
+                            ))}
+                          </select>
+                        )}
                       </td>
                       <td className="c-ops">
                         <button type="button" className="icon-btn" title="上へ" onClick={() => moveLine(index, -1)}>

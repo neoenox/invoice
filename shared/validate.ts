@@ -25,6 +25,26 @@ export const MAX_LINE_AMOUNT = 999_999_999_999;
 export const MAX_ITEM_NAME = 300;
 export const MAX_ITEM_UNIT = 20;
 
+/** 税率0%の明細の区分。空文字は従来どおり「非課税」として扱う。 */
+export const TAX_CATEGORIES = ['非課税', '不課税', '免税', '対象外'] as const;
+
+export function isTaxCategory(value: string): boolean {
+  return (TAX_CATEGORIES as readonly string[]).includes(value);
+}
+
+/**
+ * 適格請求書発行事業者の登録番号は「T」+ 13桁の数字。
+ * 空欄は「未登録事業者」として許す（帳票にはその旨を出す）。
+ */
+export function isValidRegistrationNo(value: string): boolean {
+  return /^T\d{13}$/.test(value);
+}
+
+/** 全角の T / 数字を半角に揃える（日本語 IME 対策）。 */
+export function normalizeRegistrationNo(value: unknown): string {
+  return str(value, 20).normalize('NFKC').trim().toUpperCase();
+}
+
 /** 顧客の各項目の上限。作成（POST）と更新（PUT）で共通。 */
 export const CUSTOMER_LIMITS = {
   name: 200,
@@ -133,6 +153,7 @@ export function normalizeLines(raw: unknown): InvoiceLine[] {
     if (quantityMilli > MAX_QUANTITY_MILLI) throw new HttpError(400, '数量が大きすぎます');
     if (unitPrice > MAX_UNIT_PRICE) throw new HttpError(400, '単価が大きすぎます');
     if (quantityMilli * unitPrice > MAX_LINE_AMOUNT * 1000) throw new HttpError(400, '明細の金額が大きすぎます');
+    const category = str(line.tax_category, 10);
     return {
       item_id: line.item_id == null ? null : int(line.item_id),
       name: str(line.name, MAX_ITEM_NAME),
@@ -140,6 +161,8 @@ export function normalizeLines(raw: unknown): InvoiceLine[] {
       unit: str(line.unit, MAX_ITEM_UNIT),
       unit_price: unitPrice,
       tax_rate: TAX_RATES.includes(taxRate) ? taxRate : 10,
+      // 税区分は0%のときだけ意味を持つ。課税行（8/10%）は空に揃える。
+      tax_category: taxRate === 0 && isTaxCategory(category) ? category : '',
     };
   });
 }
