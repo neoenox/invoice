@@ -1,0 +1,316 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import type { D1Database } from '@cloudflare/workers-types';
+import type { Context } from 'hono';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { Env } from '../worker/env';
+import { sessionCookie } from '../worker/gate';
+import { app } from '../worker/worker';
+
+/**
+ * 更新系の入力検証と、内部エラーの非公開（issue #22）、ユーザー一覧の権限（issue #13）。
+ */
+
+const MIGRATIONS = path.resolve(process.cwd(), 'migrations');
+const PASSWORD_PEPPER = 'test-pepper';
+const SESSION_SECRET = 'test-session-secret';
+
+type SQLValue = string | number | bigint | null | Uint8Array;
+
+function d1(db: DatabaseSync): D1Database {
+  const statement = (sql: string, values: SQLValue[]) => ({
+    bind: (...bound: unknown[]) => statement(sql, bound as SQLValue[]),
+    first: async <T,>() => (db.prepare(sql).get(...values) as T | undefined) ?? null,
+    all: async <T,>() => ({ results: db.prepare(sql).all(...values) as T[] }),
+    run: async () => {
+      const result = db.prepare(sql).run(...values);
+      return { meta: { changes: Number(result.changes), last_insert_rowid: undefined, last_row_id: Number(result.lastInsertRowid) } };
+    },
+  });
+  return { prepare: (sql: string) => statement(sql, []) } as unknown as D1Database;
+}
+
+let dir = '';
+let db: DatabaseSync;
+let database: D1Database;
+
+beforeEach(() => {
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'invoice-p2-'));
+  db = new DatabaseSync(path.join(dir, 'invoice.db'));
+  db.exec('PRAGMA foreign_keys = ON');
+  for (const name of fs.readdirSync(MIGRATIONS).filter((file) => file.endsWith('.sql')).sort()) {
+    db.exec(fs.readFileSync(path.join(MIGRATIONS, name), 'utf8'));
+  }
+  database = d1(db);
+});
+
+afterEach(() => {
+  db.close();
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+function addUser(email: string, role: 'admin' | 'user' = 'user', status: 'active' | 'pending' = 'active'): number {
+  const result = db
+    .prepare("INSERT INTO users (email, salt, password_hash, created_at, role, status) VALUES (?, 'pbkdf2', 'x', ?, ?, ?)")
+    .run(email, new Date().toISOString(), role, status);
+  return Number(result.lastInsertRowid);
+}
+
+function env(overrides: Partial<Env> = {}): Env {
+  return {
+    DB: database,
+    ASSETS_KV: { get: async () => null, put: async () => undefined, delete: async () => undefined },
+    ASSETS: { fetch: async () => new Response('<html>app</html>', { headers: { 'Content-Type': 'text/html' } }) },
+    BROWSER: {},
+    PASSWORD_PEPPER,
+    SESSION_SECRET,
+    ...overrides,
+  } as unknown as Env;
+}
+
+async function cookieFor(userId: number): Promise<string> {
+  const dummy = { env: { SESSION_SECRET } } as unknown as Context<{ Bindings: Env }>;
+  return (await sessionCookie(dummy, userId)).split(';')[0] ?? '';
+}
+
+async function send(
+  method: 'GET' | 'PUT' | 'POST' | 'DELETE',
+  path: string,
+  userId: number,
+  body?: unknown,
+  overrides: Partial<Env> = {},
+): Promise<Response> {
+  return app.request(
+    `https://invoice.example.com${path}`,
+    {
+      method,
+      headers: { Cookie: await cookieFor(userId), 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    },
+    env(overrides),
+  );
+}
+
+function addCustomer(owner: number, name = '株式会社テスト'): number {
+  const result = db
+    .prepare(
+      "INSERT INTO customers (owner_id, name, department, honorific, postal_code, address, email, is_archived, created_at) VALUES (?, ?, '', '御中', '', '', '', 0, ?)",
+    )
+    .run(owner, name, new Date().toISOString());
+  return Number(result.lastInsertRowid);
+}
+
+function addItem(owner: number, name = '作業'): number {
+  const result = db
+    .prepare(
+      "INSERT INTO items (owner_id, name, unit, unit_price, tax_rate, is_archived, created_at) VALUES (?, ?, '式', 1000, 10, 0, ?)",
+    )
+    .run(owner, name, new Date().toISOString());
+  return Number(result.lastInsertRowid);
+}
+
+/** `shouldFail` が真の SQL だけ失敗させる D1（認証のユーザー照会は通す）。 */
+function failingDb(shouldFail: (sql: string) => boolean, error: Error): D1Database {
+  const inner = d1(db);
+  const fail = {
+    bind: () => fail,
+    first: async () => {
+      throw error;
+    },
+    all: async () => {
+      throw error;
+    },
+    run: async () => {
+      throw error;
+    },
+  };
+  return {
+    prepare: (sql: string) => (shouldFail(sql) ? fail : inner.prepare(sql)),
+  } as unknown as D1Database;
+}
+
+describe('PUT の入力検証（POST と揃える）', () => {
+  it('顧客の敬称はホワイトリスト外なら御中にし、文字数は作成時と同じ上限にする', async () => {
+    const userId = addUser('admin@example.com', 'admin');
+    const id = addCustomer(userId);
+    const response = await send('PUT', `/api/customers/${id}`, userId, {
+      name: 'あ'.repeat(300),
+      department: 'い'.repeat(300),
+      honorific: 'です',
+    });
+    expect(response.status).toBe(200);
+
+    const row = db.prepare('SELECT name, department, honorific FROM customers WHERE id = ?').get(id) as unknown as {
+      name: string;
+      department: string;
+      honorific: string;
+    };
+    expect(row.name).toHaveLength(200);
+    expect(row.department).toHaveLength(200);
+    expect(row.honorific).toBe('御中');
+  });
+
+  it('顧客名を空にした更新は 400', async () => {
+    const userId = addUser('admin@example.com', 'admin');
+    const id = addCustomer(userId);
+    const response = await send('PUT', `/api/customers/${id}`, userId, { name: '   ' });
+    expect(response.status).toBe(400);
+  });
+
+  it('品目の単価は上限でクランプし、単位は20文字までにする', async () => {
+    const userId = addUser('admin@example.com', 'admin');
+    const id = addItem(userId);
+    const response = await send('PUT', `/api/items/${id}`, userId, {
+      unit_price: 10 ** 16,
+      unit: 'う'.repeat(50),
+    });
+    expect(response.status).toBe(200);
+
+    const row = db.prepare('SELECT unit_price, unit FROM items WHERE id = ?').get(id) as unknown as {
+      unit_price: number;
+      unit: string;
+    };
+    expect(row.unit_price).toBe(999_999_999_999);
+    expect(row.unit).toHaveLength(20);
+  });
+
+  it('品目名を空にした更新は 400', async () => {
+    const userId = addUser('admin@example.com', 'admin');
+    const id = addItem(userId);
+    expect((await send('PUT', `/api/items/${id}`, userId, { name: '' })).status).toBe(400);
+  });
+});
+
+describe('内部エラーを応答に出さない', () => {
+  it('想定外の例外は汎用文言の 500 にする', async () => {
+    const userId = addUser('admin@example.com', 'admin');
+    const broken = failingDb((sql) => /FROM invoices/.test(sql), new Error('D1_ERROR: no such table: secret_audit_log'));
+
+    const response = await send('GET', '/api/invoices', userId, undefined, { DB: broken });
+    expect(response.status).toBe(500);
+    const body = (await response.json()) as { error: string };
+    expect(body.error).not.toContain('secret_audit_log');
+    expect(body.error).not.toContain('D1_ERROR');
+    expect(body.error).toContain('サーバーエラー');
+  });
+
+  it('一意制約違反は 409 の汎用文言にする（制約名を出さない）', async () => {
+    const userId = addUser('admin@example.com', 'admin');
+    const broken = failingDb(
+      (sql) => /FROM invoices|INSERT INTO invoices/.test(sql),
+      new Error('D1_ERROR: UNIQUE constraint failed: invoices.owner_id, invoices.number'),
+    );
+
+    const response = await send('GET', '/api/invoices', userId, undefined, { DB: broken });
+    expect(response.status).toBe(409);
+    const body = (await response.json()) as { error: string };
+    expect(body.error).not.toContain('invoices.owner_id');
+    expect(body.error).not.toContain('UNIQUE');
+  });
+});
+
+describe('ユーザー一覧の権限（#13）', () => {
+  it('一般ユーザーには自分だけを返す', async () => {
+    const adminId = addUser('admin@example.com', 'admin');
+    const userId = addUser('member@example.com', 'user');
+    addUser('other@example.com', 'user');
+
+    const response = await send('GET', '/api/users', userId);
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as {
+      me: number;
+      isAdmin: boolean;
+      users: { id: number; email: string }[];
+    };
+    expect(body.isAdmin).toBe(false);
+    expect(body.me).toBe(userId);
+    expect(body.users.map((user) => user.email)).toEqual(['member@example.com']);
+    expect(body.users.map((user) => user.email)).not.toContain('admin@example.com');
+    expect(adminId).toBeGreaterThan(0);
+  });
+
+  it('管理者は全件を取得できる', async () => {
+    const adminId = addUser('admin@example.com', 'admin');
+    addUser('member@example.com', 'user');
+    addUser('pending@example.com', 'user', 'pending');
+
+    const response = await send('GET', '/api/users', adminId);
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as { isAdmin: boolean; users: unknown[] };
+    expect(body.isAdmin).toBe(true);
+    expect(body.users).toHaveLength(3);
+  });
+
+  it('承認・削除は引き続き管理者のみ', async () => {
+    addUser('admin@example.com', 'admin');
+    const userId = addUser('member@example.com', 'user');
+    const pendingId = addUser('pending@example.com', 'user', 'pending');
+
+    expect((await send('POST', `/api/users/${pendingId}/approve`, userId, {})).status).toBe(403);
+    expect((await send('DELETE', `/api/users/${pendingId}`, userId)).status).toBe(403);
+  });
+});
+
+describe('クロスサイトからの状態変更を拒否する（#14）', () => {
+  const loginForm = 'email=admin%40example.com&password=wrong-password-1';
+
+  it('別オリジンからのフォーム POST は 403', async () => {
+    addUser('admin@example.com', 'admin');
+    const response = await app.request(
+      'https://invoice.example.com/api/auth/login',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded', Origin: 'https://evil.example.com' },
+        body: loginForm,
+      },
+      env(),
+    );
+    expect(response.status).toBe(403);
+  });
+
+  it('Sec-Fetch-Site: cross-site の POST は 403', async () => {
+    addUser('admin@example.com', 'admin');
+    const response = await app.request(
+      'https://invoice.example.com/api/auth/login',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          'Sec-Fetch-Site': 'cross-site',
+        },
+        body: loginForm,
+      },
+      env(),
+    );
+    expect(response.status).toBe(403);
+  });
+
+  it('同一オリジンからのフォーム POST は通る（認証の判定まで進む）', async () => {
+    addUser('admin@example.com', 'admin');
+    const response = await app.request(
+      'https://invoice.example.com/api/auth/login',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          Origin: 'https://invoice.example.com',
+          'Sec-Fetch-Site': 'same-origin',
+        },
+        body: loginForm,
+      },
+      env(),
+    );
+    expect(response.status).toBe(303);
+  });
+
+  it('GET は Origin / Sec-Fetch-Site が付いていても通す', async () => {
+    const response = await app.request(
+      'https://invoice.example.com/api/auth/status',
+      { headers: { Origin: 'https://evil.example.com', 'Sec-Fetch-Site': 'cross-site' } },
+      env(),
+    );
+    expect(response.status).toBe(200);
+  });
+});

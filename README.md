@@ -133,7 +133,7 @@ npx wrangler tail       # 本番ログ
 | `POST /api/auth/login` | メール＋パスワード |
 | `POST /api/auth/signup` | 初回登録（ユーザーが0人のときだけ・トークン必要）。トークンは最初の管理者を作るときだけ有効で、使用後は無効になる |
 | `POST /api/auth/logout` | サインアウト（Cookie削除） |
-| `GET /api/users` | ログインできる人の一覧（`{ me, users }`） |
+| `GET /api/users` | ログインできる人の一覧（`{ me, isAdmin, users }`）。管理者は全件、一般ユーザーは自分だけ |
 | `POST /api/users` | ユーザー追加（ログイン中のみ・メール＋初期パスワード） |
 | `DELETE /api/users/:id` | ユーザー削除（自分自身と最後の1人は不可） |
 
@@ -159,10 +159,32 @@ npx wrangler tail       # 本番ログ
 printf "$(node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))")" | npx wrangler secret put SESSION_SECRET
 ```
 
-パスワードを忘れた・変えたい場合は `users` の行を消して、初回登録をやり直す:
+パスワードを忘れた・変えたい場合は、**`users` の行を消さずに** `password_hash` だけを差し替える:
 
 ```bash
-npx wrangler d1 execute invoice --remote --command "DELETE FROM users"
+PASSWORD_PEPPER=<本番の値> npm run password:reset -- user@example.com
+# ローカルの wrangler D1 に適用するなら --local
+# SQL だけ作ってダッシュボードから実行するなら --print-sql
+```
+
+新しいパスワードは実行時にランダム生成され、1回だけ表示される。自分で決めたいときは `--password '...'` を付ける。
+
+`users` を消して作り直すと、再登録で id が変わり、既存の請求書・顧客・設定・KV の画像が**見えなくなる**（データ自体は残る）。どうしても消す場合は、先に新しいユーザーを作ってから `owner_id` を付け替える:
+
+```sql
+UPDATE invoices SET owner_id = <新id> WHERE owner_id = <旧id>;
+UPDATE customers SET owner_id = <新id> WHERE owner_id = <旧id>;
+UPDATE items SET owner_id = <新id> WHERE owner_id = <旧id>;
+UPDATE user_settings SET user_id = <新id> WHERE user_id = <旧id>;
+UPDATE audit_log SET owner_id = <新id> WHERE owner_id = <旧id>;
+-- KV の画像（image/<旧id>/... ）は再アップロードする
+DELETE FROM users WHERE id = <旧id>;
+```
+
+孤児（`users` に無い `owner_id`）の検出:
+
+```bash
+npm run password:reset -- --orphans --print-sql
 ```
 
 ## Cloudflare Access に切り替える（任意）
