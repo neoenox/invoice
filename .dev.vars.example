@@ -1,0 +1,4 @@
+ENVIRONMENT=development
+# ローカルで認証を有効にする場合（推奨）
+PASSWORD_PEPPER=dev-only-pepper
+SESSION_SECRET=dev-only-session-secret-change-me

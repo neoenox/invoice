@@ -178,8 +178,11 @@ npx wrangler d1 execute invoice --remote --command "DELETE FROM users"
 
 ```bash
 npm run db:local     # ローカルD1にスキーマ適用
+cp .dev.vars.example .dev.vars   # ローカル用の環境変数（初回だけ）
 npm run dev:worker   # http://127.0.0.1:8787
 ```
+
+`.dev.vars` の `PASSWORD_PEPPER` / `SESSION_SECRET` を埋めると、ローカルでもログインが有効になる（推奨）。`ENVIRONMENT=development` は「localhost での開発専用」で、このときだけ認証設定なしでも `localhost` / `127.0.0.1` からのアクセスを通す。本番（`ENVIRONMENT=production`）で認証の設定が無い・片方だけの場合は、データを返さず 500 になる。
 
 ## データ移行（ローカルの invoice.db から）
 

@@ -2,7 +2,8 @@ import type { Env } from './env';
 
 /**
  * Cloudflare Access の JWT（Cf-Access-Jwt-Assertion）を検証する。
- * TEAM_DOMAIN / POLICY_AUD が未設定なら検証しない（ローカル開発・自分専用の一時確認用）。
+ * TEAM_DOMAIN / POLICY_AUD が両方とも未設定なら検証しない（認証無効）。
+ * 片方だけ設定されているのは設定不備なので通さない（入口の `gate` が先に 500 を返す）。
  *
  * 署名は RS256。JWKS は `${TEAM_DOMAIN}/cdn-cgi/access/certs` から取得し、
  * アイソレート内で1時間キャッシュする（依存パッケージを増やさないため WebCrypto で実装）。
@@ -58,7 +59,8 @@ export interface AuthResult {
 export async function verifyAccess(request: Request, env: Env): Promise<AuthResult> {
   const teamDomain = env.TEAM_DOMAIN?.replace(/\/$/, '');
   const audience = env.POLICY_AUD;
-  if (!teamDomain || !audience) return { ok: true, reason: 'auth disabled' };
+  if (!teamDomain && !audience) return { ok: true, reason: 'auth disabled' };
+  if (!teamDomain || !audience) return { ok: false, reason: 'incomplete config' };
 
   const token = request.headers.get('Cf-Access-Jwt-Assertion');
   if (!token) return { ok: false, reason: 'no token' };

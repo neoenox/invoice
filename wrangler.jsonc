@@ -21,6 +21,7 @@
   "kv_namespaces": [{ "binding": "ASSETS_KV", "id": "96eb4094eb144a09b105561637201d94" }],
   "browser": { "binding": "BROWSER" },
   "vars": {
+    "ENVIRONMENT": "production",
     "FONT_BASE": "https://invoice-fonts.kaenozu.workers.dev",
     "TEAM_DOMAIN": "",
     "POLICY_AUD": ""

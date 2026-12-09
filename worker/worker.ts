@@ -205,7 +205,7 @@ function fontBase(env: Env): string {
   return base || '';
 }
 
-const app = new Hono<{ Bindings: Env }>();
+export const app = new Hono<{ Bindings: Env }>();
 
 // 入口のパスワード（または Access）を最初に通す。
 app.use('*', gate);
@@ -213,6 +213,10 @@ app.use('*', gate);
 app.use('/api/*', async (c, next) => {
   const result = await verifyAccess(c.req.raw, c.env);
   if (!result.ok) return c.json({ error: 'ログインが必要です' }, 401);
+  // 未ログイン（または削除済みユーザーのセッション）のまま各ルートの DB アクセスに進ませない。
+  if (!c.req.path.startsWith('/api/auth/') && !(await accountUserId(c))) {
+    return c.json({ error: 'ログインが必要です' }, 401);
+  }
   await next();
 });
 
@@ -309,7 +313,11 @@ app.post('/api/auth/logout', async (c) => {
 /** ログイン中のユーザー。Access 使用時（Cookie なし）は先頭のユーザーを使う。 */
 async function accountUserId(c: Context<{ Bindings: Env }>): Promise<number | null> {
   const fromCookie = await sessionUserId(c);
-  if (fromCookie) return fromCookie;
+  if (fromCookie) {
+    // 削除済みユーザーの Cookie は無効。実在を確かめてから使う。
+    const row = await c.env.DB.prepare('SELECT id FROM users WHERE id = ?').bind(fromCookie).first<{ id: number }>();
+    return row?.id ?? null;
+  }
   if (!c.env.TEAM_DOMAIN) return null;
   const row = await c.env.DB.prepare('SELECT id FROM users ORDER BY id LIMIT 1').first<{ id: number }>();
   return row?.id ?? null;
