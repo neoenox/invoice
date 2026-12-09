@@ -3,10 +3,13 @@ name: Deploy
 on:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 concurrency:
-  group: deploy-main
+  # main への push は本番デプロイなので直列化し、PR は PR ごとに独立して走らせる
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -14,7 +17,8 @@ env:
   CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
 
 jobs:
-  deploy:
+  check:
+    name: チェック（型・テスト・ビルド）
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -38,6 +42,24 @@ jobs:
 
       - name: Build
         run: npm run build
+
+  deploy:
+    name: デプロイ
+    # PR ではデプロイしない（main への push と手動実行のみ）
+    if: github.event_name != 'pull_request'
+    needs: check
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install
+        run: rm -f package-lock.json && npm install --no-audit --no-fund
 
       - name: Apply D1 migrations
         run: npx wrangler d1 migrations apply invoice --remote
