@@ -130,8 +130,12 @@ export function CustomersPage() {
               ))}
               {!rows.length && (
                 <tr>
-                  <td colSpan={4} className="empty">
-                    顧客がありません
+                  <td colSpan={4}>
+                    <div className="empty-state">
+                      <div className="icon">＋</div>
+                      <div className="title">顧客がまだありません</div>
+                      <div className="desc">取引先を登録すると、請求書の宛名入力が不要になります。</div>
+                    </div>
                   </td>
                 </tr>
               )}

@@ -121,8 +121,9 @@ export function App() {
           ))}
         </nav>
         <div className="sidebar-foot">
-          <a href="#/account" title={auth.email}>
-            アカウント
+          <a className="sidebar-user" href="#/account" title="アカウント設定">
+            <span className="avatar">{auth.email.slice(0, 1)}</span>
+            <span className="who">{auth.email}</span>
           </a>
           <button
             type="button"
