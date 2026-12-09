@@ -36,12 +36,17 @@ export function InvoiceEditorPage({ id }: { id: number }) {
   const skipSave = useRef(true);
   const draftRef = useRef<Draft | null>(null);
   draftRef.current = draft;
+  /** サーバーが返した最新の revision（楽観ロック用。未対応のローカル版では null のまま）。 */
+  const revisionRef = useRef<number | null>(null);
+  /** 自動保存を1本ずつ直列に流す（古い内容が新しい内容を上書きするのを防ぐ）。 */
+  const saveQueue = useRef<Promise<unknown>>(Promise.resolve());
 
   useEffect(() => {
     let cancelled = false;
     Promise.all([api.getInvoice(id), api.listCustomers(), api.listItems()])
       .then(([invoice, customerList, itemList]) => {
         if (cancelled) return;
+        revisionRef.current = invoice.revision ?? null;
         setDraft(toDraft(invoice));
         setCustomers(customerList);
         setItems(itemList);
@@ -52,18 +57,31 @@ export function InvoiceEditorPage({ id }: { id: number }) {
     };
   }, [id]);
 
+  /**
+   * 保存は Promise チェーンで直列化する。多重に呼ばれても同時に走るのは1本だけなので、
+   * 先に飛んだ古い保存が後から着地して新しい内容を上書きすることはない。
+   * revision は実行時に読む（直前の保存で更新された値を使う）。
+   */
   const save = useCallback(
-    async (value: Draft) => {
+    (value: Draft): Promise<boolean> => {
       setSaveState('saving');
-      try {
-        await api.saveInvoice(id, toPayload(value));
-        setSavedAt(new Date().toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' }));
-        setSaveState('saved');
-        setError('');
-      } catch (cause) {
-        setSaveState('error');
-        setError((cause as Error).message);
-      }
+      const run = saveQueue.current.then(async (): Promise<boolean> => {
+        try {
+          const saved = await api.saveInvoice(id, toPayload(value), revisionRef.current);
+          revisionRef.current = saved.revision ?? revisionRef.current;
+          setSavedAt(new Date().toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' }));
+          setSaveState('saved');
+          setError('');
+          return true;
+        } catch (cause) {
+          // 409（他の場所で更新）もここで表示する。自動リトライや強制上書きはしない。
+          setSaveState('error');
+          setError((cause as Error).message);
+          return false;
+        }
+      });
+      saveQueue.current = run;
+      return run;
     },
     [id],
   );
@@ -200,7 +218,9 @@ export function InvoiceEditorPage({ id }: { id: number }) {
     setExporting(true);
     setError('');
     try {
-      await save(current);
+      // 未完了の保存（デバウンス待ちで飛んだものも含む）が終わってから PDF を取る。
+      // 保存に失敗した（競合した）場合は、古い内容の PDF を出さないよう中断する。
+      if (!(await save(current))) return;
       const { blob, filename } = await api.downloadPdf(id);
       downloadBlob(blob, filename);
       setDraft((value) => (value ? { ...value, status: 'issued' } : value));

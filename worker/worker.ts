@@ -590,11 +590,15 @@ app.put('/api/invoices/:id', async (c) => {
   const id = int(c.req.param('id'));
   const owner = (await accountUserId(c))!;
   if (!(await repo.getInvoice(c.env.DB, owner, id))) return c.json({ error: '請求書が見つかりません' }, 404);
-  const input = normalizeInvoice(await readJson(c));
+  const raw = await readJson(c);
+  const input = normalizeInvoice(raw);
   if (!input.number) throw new HttpError(400, '請求書番号を入力してください');
+  // revision 未指定（旧クライアント）は楽観ロックなしで従来どおり保存する。
+  const expectedRevision = raw.revision == null ? null : int(raw.revision, 0);
   try {
-    return c.json(await repo.saveInvoice(c.env.DB, owner, id, input, await actorEmail(c)));
+    return c.json(await repo.saveInvoice(c.env.DB, owner, id, input, await actorEmail(c), expectedRevision));
   } catch (error) {
+    if (error instanceof repo.InvoiceConflictError) return c.json({ error: error.message }, 409);
     if (error instanceof repo.InvoiceLockedError) return c.json({ error: error.message }, 409);
     if (String(error).includes('UNIQUE')) {
       return c.json({ error: `請求書番号 ${input.number} は既に使われています` }, 409);
