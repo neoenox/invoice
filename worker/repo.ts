@@ -82,7 +82,13 @@ export async function getSettings(db: D1Database, owner: number): Promise<Settin
   };
 }
 
-export async function updateSettings(db: D1Database, owner: number, patch: Partial<Settings>): Promise<Settings> {
+export async function updateSettings(
+  db: D1Database,
+  owner: number,
+  patch: Partial<Settings>,
+  actor?: string | null,
+): Promise<Settings> {
+  const before = await getSettings(db, owner);
   await db.prepare('INSERT OR IGNORE INTO user_settings (user_id) VALUES (?)').bind(owner).run();
   // 未指定の項目は COALESCE で現在値を保つ（動的に SET 句を組み立てない）。
   await db
@@ -117,7 +123,12 @@ export async function updateSettings(db: D1Database, owner: number, patch: Parti
     await db.prepare('UPDATE user_settings SET hanko_file = ? WHERE user_id = ?').bind(patch.hanko_file, owner).run();
   }
 
-  return getSettings(db, owner);
+  // 振込先・登録番号・社名の変更は、請求書以上に追跡したい（issue #21）。
+  const after = await getSettings(db, owner);
+  await (
+    await auditStatement(db, owner, { entity: 'settings' }, 'update', before, after, actor)
+  ).run();
+  return after;
 }
 
 export async function listCustomers(db: D1Database, owner: number, includeArchived: boolean): Promise<Customer[]> {
@@ -127,7 +138,12 @@ export async function listCustomers(db: D1Database, owner: number, includeArchiv
   return rows<Customer>(await db.prepare(sql).bind(owner).all());
 }
 
-export async function createCustomer(db: D1Database, owner: number, input: CustomerSnapshot): Promise<Customer> {
+export async function createCustomer(
+  db: D1Database,
+  owner: number,
+  input: CustomerSnapshot,
+  actor?: string | null,
+): Promise<Customer> {
   const result = await db
     .prepare(
       `INSERT INTO customers (owner_id, name, department, honorific, postal_code, address, email, created_at)
@@ -144,10 +160,14 @@ export async function createCustomer(db: D1Database, owner: number, input: Custo
       new Date().toISOString(),
     )
     .run();
-  return (await db
+  const created = (await db
     .prepare('SELECT * FROM customers WHERE id = ? AND owner_id = ?')
     .bind(result.meta.last_row_id, owner)
     .first<Customer>())!;
+  await (
+    await auditStatement(db, owner, { entity: 'customer', entityId: created.id }, 'create', undefined, created, actor)
+  ).run();
+  return created;
 }
 
 export async function updateCustomer(
@@ -155,7 +175,12 @@ export async function updateCustomer(
   owner: number,
   id: number,
   patch: Partial<Customer>,
+  actor?: string | null,
 ): Promise<Customer | null> {
+  const before = await db
+    .prepare('SELECT * FROM customers WHERE id = ? AND owner_id = ?')
+    .bind(id, owner)
+    .first<Customer>();
   await db
     .prepare(
       `UPDATE customers SET
@@ -180,12 +205,17 @@ export async function updateCustomer(
       owner,
     )
     .run();
-  return (
+  const after =
     (await db
       .prepare('SELECT * FROM customers WHERE id = ? AND owner_id = ?')
       .bind(id, owner)
-      .first<Customer>()) ?? null
-  );
+      .first<Customer>()) ?? null;
+  if (after) {
+    await (
+      await auditStatement(db, owner, { entity: 'customer', entityId: id }, 'update', before ?? null, after, actor)
+    ).run();
+  }
+  return after;
 }
 
 export async function listItems(db: D1Database, owner: number, includeArchived: boolean): Promise<Item[]> {
@@ -199,6 +229,7 @@ export async function createItem(
   db: D1Database,
   owner: number,
   input: Omit<Item, 'id' | 'is_archived' | 'created_at'>,
+  actor?: string | null,
 ): Promise<Item> {
   const result = await db
     .prepare(
@@ -206,10 +237,14 @@ export async function createItem(
     )
     .bind(owner, input.name, input.unit, input.unit_price, input.tax_rate, new Date().toISOString())
     .run();
-  return (await db
+  const created = (await db
     .prepare('SELECT * FROM items WHERE id = ? AND owner_id = ?')
     .bind(result.meta.last_row_id, owner)
     .first<Item>())!;
+  await (
+    await auditStatement(db, owner, { entity: 'item', entityId: created.id }, 'create', undefined, created, actor)
+  ).run();
+  return created;
 }
 
 export async function updateItem(
@@ -217,7 +252,9 @@ export async function updateItem(
   owner: number,
   id: number,
   patch: Partial<Item>,
+  actor?: string | null,
 ): Promise<Item | null> {
+  const before = await db.prepare('SELECT * FROM items WHERE id = ? AND owner_id = ?').bind(id, owner).first<Item>();
   await db
     .prepare(
       `UPDATE items SET
@@ -238,9 +275,13 @@ export async function updateItem(
       owner,
     )
     .run();
-  return (
-    (await db.prepare('SELECT * FROM items WHERE id = ? AND owner_id = ?').bind(id, owner).first<Item>()) ?? null
-  );
+  const after = (await db.prepare('SELECT * FROM items WHERE id = ? AND owner_id = ?').bind(id, owner).first<Item>()) ?? null;
+  if (after) {
+    await (
+      await auditStatement(db, owner, { entity: 'item', entityId: id }, 'update', before ?? null, after, actor)
+    ).run();
+  }
+  return after;
 }
 
 function toLine(row: LineRow): InvoiceLine {
@@ -311,29 +352,177 @@ function insertLines(db: D1Database, invoiceId: number, lines: InvoiceLine[]) {
   );
 }
 
-/** 監査ログ1行分のINSERT。請求書を削除しても履歴は残す。 */
-function auditStatement(
+/** 監査ログの対象。請求書以外の変更は entity / entityId で表す（issue #21）。 */
+export type AuditEntity = 'invoice' | 'customer' | 'item' | 'settings' | 'user';
+
+export interface AuditTarget {
+  entity: AuditEntity;
+  entityId?: number | null;
+  invoiceId?: number | null;
+}
+
+async function sha256Hex(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+/**
+ * 監査ログ1行分の INSERT。請求書を削除しても履歴は残す。
+ *
+ * 行ごとに `hash = sha256(prev_hash + 内容)` を持たせ、同じユーザーの前の行と鎖でつなぐ。
+ * 途中の行を書き換えると以降のハッシュが合わなくなる（`verifyAuditChain`）。
+ * 同時刻の2書き込みは鎖が分かれ得るので、検証は「最後の行から遡ってたどれる範囲」で行う。
+ */
+async function auditStatement(
   db: D1Database,
   owner: number,
-  invoiceId: number,
+  target: AuditTarget,
   action: string,
   before: unknown,
   after: unknown,
   actor?: string | null,
 ) {
+  const at = new Date().toISOString();
+  const beforeJson = before === undefined ? null : JSON.stringify(before);
+  const afterJson = after === undefined ? null : JSON.stringify(after);
+  const last = await db
+    .prepare('SELECT hash FROM audit_log WHERE owner_id = ? ORDER BY id DESC LIMIT 1')
+    .bind(owner)
+    .first<{ hash: string }>();
+  const prevHash = last?.hash ?? '';
+  const hash = await sha256Hex(
+    [
+      prevHash,
+      owner,
+      target.entity,
+      target.entityId ?? '',
+      target.invoiceId ?? '',
+      action,
+      beforeJson ?? '',
+      afterJson ?? '',
+      at,
+      actor ?? '',
+    ].join('\u001f'),
+  );
   return db
     .prepare(
-      'INSERT INTO audit_log (owner_id, invoice_id, action, before_json, after_json, at, actor) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      `INSERT INTO audit_log (owner_id, entity, entity_id, invoice_id, action, before_json, after_json, at, actor, prev_hash, hash)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .bind(
       owner,
-      invoiceId,
+      target.entity,
+      target.entityId ?? null,
+      target.invoiceId ?? null,
       action,
-      before === undefined ? null : JSON.stringify(before),
-      after === undefined ? null : JSON.stringify(after),
-      new Date().toISOString(),
+      beforeJson,
+      afterJson,
+      at,
       actor ?? null,
+      prevHash,
+      hash,
     );
+}
+
+/** 請求書以外の管理操作（ユーザーの承認・削除など）を記録する。 */
+export async function recordAudit(
+  db: D1Database,
+  owner: number,
+  target: AuditTarget,
+  action: string,
+  before: unknown,
+  after: unknown,
+  actor?: string | null,
+): Promise<void> {
+  await (await auditStatement(db, owner, target, action, before, after, actor)).run();
+}
+
+export interface AuditRow {
+  id: number;
+  entity: string;
+  entity_id: number | null;
+  invoice_id: number | null;
+  action: string;
+  before_json: string | null;
+  after_json: string | null;
+  at: string;
+  actor: string | null;
+  hash: string;
+}
+
+/** 監査ログの閲覧（管理者のみ）。新しい順。 */
+export async function listAudit(
+  db: D1Database,
+  owner: number,
+  options: { limit?: number; entity?: string; query?: string } = {},
+): Promise<AuditRow[]> {
+  // 条件は固定の文字列だけを連結する（値はすべて bind で渡す）。
+  const sqlParts = [
+    'SELECT id, entity, entity_id, invoice_id, action, before_json, after_json, at, actor, hash FROM audit_log WHERE owner_id = ?',
+  ];
+  const params: (string | number)[] = [owner];
+  if (options.entity) {
+    sqlParts.push('AND entity = ?');
+    params.push(options.entity);
+  }
+  if (options.query) {
+    const pattern = `%${escapeLike(options.query)}%`;
+    sqlParts.push(
+      "AND (action LIKE ? ESCAPE '\\' OR actor LIKE ? ESCAPE '\\' OR before_json LIKE ? ESCAPE '\\' OR after_json LIKE ? ESCAPE '\\')",
+    );
+    params.push(pattern, pattern, pattern, pattern);
+  }
+  const limit = Math.min(500, Math.max(1, options.limit ?? 100));
+  sqlParts.push('ORDER BY id DESC LIMIT ?');
+  params.push(limit);
+  const result = await db.prepare(sqlParts.join(' ')).bind(...params).all<AuditRow>();
+  return result.results ?? [];
+}
+
+/** ハッシュ鎖を先頭から検算する。壊れている行の id を返す（壊れていなければ null）。 */
+export async function verifyAuditChain(db: D1Database, owner: number): Promise<number | null> {
+  const rows = (
+    await db
+      .prepare(
+        'SELECT id, entity, entity_id, invoice_id, action, before_json, after_json, at, actor, prev_hash, hash FROM audit_log WHERE owner_id = ? ORDER BY id',
+      )
+      .bind(owner)
+      .all<{
+        id: number;
+        entity: string;
+        entity_id: number | null;
+        invoice_id: number | null;
+        action: string;
+        before_json: string | null;
+        after_json: string | null;
+        at: string;
+        actor: string | null;
+        prev_hash: string;
+        hash: string;
+      }>()
+  ).results ?? [];
+
+  let previous = '';
+  for (const row of rows) {
+    if (row.prev_hash !== previous) return row.id;
+    const expected = await sha256Hex(
+      [
+        previous,
+        owner,
+        row.entity,
+        row.entity_id ?? '',
+        row.invoice_id ?? '',
+        row.action,
+        row.before_json ?? '',
+        row.after_json ?? '',
+        row.at,
+        row.actor ?? '',
+      ].join('\u001f'),
+    );
+    if (expected !== row.hash) return row.id;
+    previous = row.hash;
+  }
+  return null;
 }
 
 /** D1/SQLite の UNIQUE 制約違反か（エラー文にテーブル名や制約名が入るので、外へは出さない）。 */
@@ -350,7 +539,12 @@ export class InvoiceNumberConflictError extends Error {
 }
 
 /** 下書きを1件作る。番号は作成時に採番し、支払期限は翌月末を初期値にする。 */
-export async function createInvoice(db: D1Database, owner: number, issueDate = todayISO()): Promise<Invoice> {
+export async function createInvoice(
+  db: D1Database,
+  owner: number,
+  issueDate = todayISO(),
+  actor?: string | null,
+): Promise<Invoice> {
   const settings = await getSettings(db, owner);
   const now = new Date().toISOString();
 
@@ -376,7 +570,11 @@ export async function createInvoice(db: D1Database, owner: number, issueDate = t
         )
         .run();
       const id = Number(result.meta.last_row_id);
-      return (await getInvoice(db, owner, id))!;
+      const created = (await getInvoice(db, owner, id))!;
+      await (
+        await auditStatement(db, owner, { entity: 'invoice', entityId: id, invoiceId: id }, 'create', undefined, created, actor)
+      ).run();
+      return created;
     } catch (error) {
       if (!isUniqueViolation(error)) throw error;
     }
@@ -463,6 +661,16 @@ export async function saveInvoice(
     return before;
   }
   const now = new Date().toISOString();
+  // 監査ログには実際に保存された status を残す（input.status は使わない）。
+  const audit = await auditStatement(
+    db,
+    owner,
+    { entity: 'invoice', entityId: id, invoiceId: id },
+    'update',
+    before,
+    { ...input, status: before?.status ?? 'draft' },
+    actor,
+  );
   await db.batch([
     db
       .prepare(
@@ -482,8 +690,7 @@ export async function saveInvoice(
       ),
     db.prepare('DELETE FROM invoice_lines WHERE invoice_id = ?').bind(id),
     ...insertLines(db, id, input.lines),
-    // 監査ログには実際に保存された status を残す（input.status は使わない）。
-    auditStatement(db, owner, id, 'update', before, { ...input, status: before?.status ?? 'draft' }, actor),
+    audit,
   ]);
   return (await getInvoice(db, owner, id))!;
 }
@@ -527,7 +734,9 @@ export async function duplicateInvoice(
   };
   const statements = insertLines(db, newId, source.lines);
   if (statements.length) await db.batch(statements);
-  await auditStatement(db, owner, newId, 'duplicate', { from: id }, copy, actor).run();
+  await (
+    await auditStatement(db, owner, { entity: 'invoice', entityId: newId, invoiceId: newId }, 'duplicate', { from: id }, copy, actor)
+  ).run();
   return getInvoice(db, owner, newId);
 }
 
@@ -540,8 +749,17 @@ export async function deleteInvoice(
   const before = await getInvoice(db, owner, id);
   if (!before) return false;
   // 履歴を先に残してから削除する（明細は ON DELETE CASCADE で消える）。
+  const audit = await auditStatement(
+    db,
+    owner,
+    { entity: 'invoice', entityId: id, invoiceId: id },
+    'delete',
+    before,
+    undefined,
+    actor,
+  );
   await db.batch([
-    auditStatement(db, owner, id, 'delete', before, undefined, actor),
+    audit,
     db.prepare('DELETE FROM invoices WHERE id = ? AND owner_id = ?').bind(id, owner),
   ]);
   return true;
@@ -556,11 +774,21 @@ export async function setInvoiceStatus(
 ): Promise<void> {
   // 発行は revision を増やさない。PDF 出力直後にクライアントが「発行済み + 同一内容」を
   // 保存しに来る（no-op）ので、ここで増やすとその保存が 409 になってしまう。
+  const now = new Date().toISOString();
+  const audit = await auditStatement(
+    db,
+    owner,
+    { entity: 'invoice', entityId: id, invoiceId: id },
+    `status:${status}`,
+    undefined,
+    { status },
+    actor,
+  );
   await db.batch([
     db
       .prepare('UPDATE invoices SET status = ?, updated_at = ? WHERE id = ? AND owner_id = ?')
-      .bind(status, new Date().toISOString(), id, owner),
-    auditStatement(db, owner, id, `status:${status}`, undefined, { status }, actor),
+      .bind(status, now, id, owner),
+    audit,
   ]);
 }
 
