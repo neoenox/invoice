@@ -174,6 +174,12 @@ npx wrangler d1 execute invoice --remote --command "DELETE FROM users"
 | `TEAM_DOMAIN` | `https://<チーム名>.cloudflareaccess.com` |
 | `POLICY_AUD` | Accessアプリの Audience タグ |
 
+Access の JWT（`Cf-Access-Jwt-Assertion`）は署名・`aud`・`iss`・`exp`/`nbf` を検証し、`kid` が見つからない鍵では通さない。そのうえで JWT の `email` を `users.email` と突合してユーザーを決める。
+
+- **未登録のメールは 403**（先頭のユーザーへフォールバックしない）。Access で許可する人は、先にアプリ側のユーザーとして登録しておく。
+- 承認待ち（`pending`）のユーザーは 403。
+- **Cookie セッションは Access より優先**。パスワードで明示的にログインした場合はそのユーザーとして扱う（両方あるときに意図せず別ユーザーへ切り替わらない）。
+
 ## ローカルで動かす
 
 ```bash

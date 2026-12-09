@@ -15,6 +15,7 @@ import {
   deleteUser,
   findUser,
   listUsers,
+  normalizeEmail,
   passwordProblem,
   recordFailure,
   safeEqual,
@@ -215,9 +216,24 @@ app.use('*', gate);
 app.use('/api/*', async (c, next) => {
   const result = await verifyAccess(c.req.raw, c.env);
   if (!result.ok) return c.json({ error: 'ログインが必要です' }, 401);
+  if (c.req.path.startsWith('/api/auth/')) return next();
+
+  // Access で未登録のメールは、勝手に誰かのデータへ通さず 403 で止める。
+  const access = await accessIdentity(c);
+  if (access.kind === 'unregistered') {
+    return c.json(
+      {
+        error: `このメールアドレス（${access.email}）は登録されていません。管理者に追加を依頼してください。`,
+      },
+      403,
+    );
+  }
+
   // 未ログイン（または削除済みユーザーのセッション）のまま各ルートの DB アクセスに進ませない。
-  if (!c.req.path.startsWith('/api/auth/') && !(await accountUserId(c))) {
-    return c.json({ error: 'ログインが必要です' }, 401);
+  const account = await accountIdentity(c);
+  if (!account) return c.json({ error: 'ログインが必要です' }, 401);
+  if (account.status !== 'active') {
+    return c.json({ error: '管理者の承認待ちです。承認されるまでお待ちください。' }, 403);
   }
   await next();
 });
@@ -232,20 +248,21 @@ app.get('/api/settings', async (c) => {
 
 app.get('/api/auth/status', async (c) => {
   const users = await userCount(c.env.DB);
-  const id = await sessionUserId(c);
+  const account = await accountIdentity(c);
   let email: string | null = null;
   let role: UserRole | null = null;
   let status: UserStatus | null = null;
-  if (id) {
+  if (account) {
     const row = await c.env.DB
       .prepare('SELECT email, role, status FROM users WHERE id = ?')
-      .bind(id)
+      .bind(account.id)
       .first<{ email: string; role: UserRole; status: UserStatus }>();
     email = row?.email ?? null;
     role = row?.role ?? null;
     status = row?.status ?? null;
   }
-  return c.json({ hasUser: users > 0, signedIn: Boolean(email), email, role, status });
+  const accessOn = Boolean(c.env.TEAM_DOMAIN && c.env.POLICY_AUD);
+  return c.json({ hasUser: users > 0, signedIn: Boolean(email), email, role, status, access: accessOn });
 });
 
 app.post('/api/auth/login', async (c) => {
@@ -320,17 +337,50 @@ app.post('/api/auth/logout', async (c) => {
   return c.json({ ok: true });
 });
 
-/** ログイン中のユーザー。Access 使用時（Cookie なし）は先頭のユーザーを使う。 */
-async function accountUserId(c: Context<{ Bindings: Env }>): Promise<number | null> {
+/**
+ * ログイン中のユーザー。
+ *
+ * 優先順位は「Cookie セッション → Cloudflare Access」。Cookie は本人が明示的にログインした
+ * 結果なので、Access の JWT より優先する（両方あるときは Cookie のユーザーとして扱う）。
+ * Access 使用時のユーザー解決は JWT の email を users.email と突合するだけで、
+ * 「先頭のユーザー」のような代替はしない（#5）。
+ */
+async function accountIdentity(
+  c: Context<{ Bindings: Env }>,
+): Promise<{ id: number; status: UserStatus } | null> {
   const fromCookie = await sessionUserId(c);
   if (fromCookie) {
     // 削除済みユーザーの Cookie は無効。実在を確かめてから使う。
-    const row = await c.env.DB.prepare('SELECT id FROM users WHERE id = ?').bind(fromCookie).first<{ id: number }>();
-    return row?.id ?? null;
+    const row = await c.env.DB.prepare('SELECT id, status FROM users WHERE id = ?')
+      .bind(fromCookie)
+      .first<{ id: number; status: UserStatus }>();
+    return row ?? null;
   }
-  if (!c.env.TEAM_DOMAIN) return null;
-  const row = await c.env.DB.prepare('SELECT id FROM users ORDER BY id LIMIT 1').first<{ id: number }>();
-  return row?.id ?? null;
+  const access = await accessIdentity(c);
+  return access.kind === 'user' ? access.user : null;
+}
+
+async function accountUserId(c: Context<{ Bindings: Env }>): Promise<number | null> {
+  return (await accountIdentity(c))?.id ?? null;
+}
+
+/** Access の JWT からユーザーを引く。Access 無効なら `none`。 */
+type AccessLookup =
+  | { kind: 'user'; user: { id: number; status: UserStatus } }
+  | { kind: 'unregistered'; email: string }
+  | { kind: 'none' };
+
+async function accessIdentity(c: Context<{ Bindings: Env }>): Promise<AccessLookup> {
+  if (!c.env.TEAM_DOMAIN || !c.env.POLICY_AUD) return { kind: 'none' };
+  const result = await verifyAccess(c.req.raw, c.env);
+  if (!result.ok) return { kind: 'none' };
+  const email = normalizeEmail(result.email ?? '');
+  if (!email) return { kind: 'none' };
+  const row = await c.env.DB.prepare('SELECT id, status FROM users WHERE email = ?')
+    .bind(email)
+    .first<{ id: number; status: UserStatus }>();
+  if (!row) return { kind: 'unregistered', email };
+  return { kind: 'user', user: { id: row.id, status: row.status } };
 }
 
 /** ログイン中のユーザー（役割つき）。 */

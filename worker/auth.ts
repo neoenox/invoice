@@ -25,7 +25,7 @@ interface AccessClaims {
   email?: string;
 }
 
-let keyCache: { keys: Jwk[]; fetchedAt: number } | null = null;
+let keyCache: { domain: string; keys: Jwk[]; fetchedAt: number } | null = null;
 
 function decodeBase64Url(input: string): Uint8Array<ArrayBuffer> {
   const base64 = input.replace(/-/g, '+').replace(/_/g, '/');
@@ -41,12 +41,14 @@ function decodeJson<T>(input: string): T {
 }
 
 async function getKeys(teamDomain: string): Promise<Jwk[]> {
-  if (keyCache && Date.now() - keyCache.fetchedAt < 3600_000) return keyCache.keys;
+  if (keyCache && keyCache.domain === teamDomain && Date.now() - keyCache.fetchedAt < 3600_000) {
+    return keyCache.keys;
+  }
   const response = await fetch(`${teamDomain}/cdn-cgi/access/certs`);
   if (!response.ok) throw new Error(`Access の公開鍵を取得できませんでした (${response.status})`);
   const body = (await response.json()) as { keys?: Jwk[] };
   const keys = body.keys ?? [];
-  keyCache = { keys, fetchedAt: Date.now() };
+  keyCache = { domain: teamDomain, keys, fetchedAt: Date.now() };
   return keys;
 }
 
@@ -56,7 +58,21 @@ export interface AuthResult {
   reason?: string;
 }
 
-export async function verifyAccess(request: Request, env: Env): Promise<AuthResult> {
+/**
+ * 1リクエストの中で `accountUserId` から何度も呼ばれるので、検証結果を使い回す。
+ * Request をキーにするので、リクエストを跨いだ使い回しは起きない。
+ */
+const perRequestCache = new WeakMap<Request, Promise<AuthResult>>();
+
+export function verifyAccess(request: Request, env: Env): Promise<AuthResult> {
+  const cached = perRequestCache.get(request);
+  if (cached) return cached;
+  const pending = verifyAccessUncached(request, env);
+  perRequestCache.set(request, pending);
+  return pending;
+}
+
+async function verifyAccessUncached(request: Request, env: Env): Promise<AuthResult> {
   const teamDomain = env.TEAM_DOMAIN?.replace(/\/$/, '');
   const audience = env.POLICY_AUD;
   if (!teamDomain && !audience) return { ok: true, reason: 'auth disabled' };
@@ -98,8 +114,14 @@ export async function verifyAccess(request: Request, env: Env): Promise<AuthResu
   } catch {
     return { ok: false, reason: 'certs unavailable' };
   }
-  const jwk = keys.find((key) => key.kid === header.kid) ?? keys[0];
-  if (!jwk) return { ok: false, reason: 'no key' };
+  // kid が付いているのに見つからないなら失敗させる（別の鍵へ勝手にフォールバックしない）。
+  // kid 無しは、公開鍵が1つだけのときのみ許可する（Access は常に kid を付ける）。
+  const jwk = header.kid
+    ? keys.find((key) => key.kid === header.kid)
+    : keys.length === 1
+      ? keys[0]
+      : undefined;
+  if (!jwk) return { ok: false, reason: 'unknown key id' };
 
   const key = await crypto.subtle.importKey(
     'jwk',
