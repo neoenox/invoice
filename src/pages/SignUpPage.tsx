@@ -33,8 +33,6 @@ export function SignUpPage({ token, onSignedIn, onNeedSignIn }: Props) {
     }
   };
 
-  const blocked = !token;
-
   return (
     <div className="auth-wrap">
       <form className="auth-card" onSubmit={submit}>
@@ -43,14 +41,16 @@ export function SignUpPage({ token, onSignedIn, onNeedSignIn }: Props) {
           <span>初回登録</span>
         </div>
         <p className="muted auth-lead">
-          このアプリの管理者アカウントを作成します。登録できるのは最初の1人だけです。
+          管理者から許可されたメールアドレスで登録できます。パスワードはご自身で決めてください。
         </p>
 
-        {blocked ? (
-          <p className="error">
-            初期設定用のURLからアクセスしてください（トークンが必要です）。
+        {token ? (
+          <p className="ok">初期設定用トークンつきで開いています（管理者として登録されます）。</p>
+        ) : (
+          <p className="hint">
+            まだ許可されていない場合は、管理者にこのメールアドレスの追加を依頼してください。
           </p>
-        ) : null}
+        )}
 
         <div className="field">
           <label htmlFor="signup-email">メールアドレス</label>
@@ -84,7 +84,7 @@ export function SignUpPage({ token, onSignedIn, onNeedSignIn }: Props) {
 
         {error ? <p className="error">{error}</p> : null}
 
-        <button type="submit" className="btn btn-primary auth-submit" disabled={busy || blocked}>
+        <button type="submit" className="btn btn-primary auth-submit" disabled={busy}>
           {busy ? '登録中…' : '登録する'}
         </button>
 

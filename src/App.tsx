@@ -84,7 +84,6 @@ export function App() {
     }
     return (
       <SignInPage
-        showSignUp={!auth.hasUser}
         onSignedIn={() => void refresh()}
         onNeedSignUp={() => setAuth({ ...auth, mode: 'signup' })}
       />

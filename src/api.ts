@@ -39,15 +39,24 @@ async function request<T>(url: string, init: RequestInit = {}): Promise<T> {
   return (await response.json()) as T;
 }
 
+export type UserRole = 'admin' | 'user';
+
 export interface AppUser {
   id: number;
   email: string;
   created_at: string;
+  role: UserRole;
 }
 
 interface UserList {
   me: number;
+  isAdmin: boolean;
   users: AppUser[];
+}
+
+export interface AllowedEmail {
+  email: string;
+  created_at: string;
 }
 
 export const api = {
@@ -65,7 +74,7 @@ export const api = {
     }),
   signOut: () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
 
-  getAccount: () => request<{ email: string }>('/api/account'),
+  getAccount: () => request<{ email: string; role: UserRole }>('/api/account'),
   changePassword: (current: string, next: string) =>
     request<{ ok: boolean }>('/api/account/password', {
       method: 'POST',
@@ -73,9 +82,18 @@ export const api = {
     }),
 
   listUsers: () => request<UserList>('/api/users'),
-  createUser: (email: string, password: string) =>
-    request<UserList>('/api/users', { method: 'POST', body: JSON.stringify({ email, password }) }),
   deleteUser: (id: number) => request<UserList>(`/api/users/${id}`, { method: 'DELETE' }),
+
+  listAllowedEmails: () => request<{ emails: AllowedEmail[] }>('/api/allowed-emails'),
+  addAllowedEmail: (email: string) =>
+    request<{ emails: AllowedEmail[] }>('/api/allowed-emails', {
+      method: 'POST',
+      body: JSON.stringify({ email }),
+    }),
+  removeAllowedEmail: (email: string) =>
+    request<{ emails: AllowedEmail[] }>(`/api/allowed-emails/${encodeURIComponent(email)}`, {
+      method: 'DELETE',
+    }),
 
   getSettings: () => request<Settings>('/api/settings'),
   saveSettings: (body: Record<string, unknown>) =>

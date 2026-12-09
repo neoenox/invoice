@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
-import { api, type AppUser } from '../api';
+import { api, type AllowedEmail, type AppUser, type UserRole } from '../api';
 import { PasswordField } from '../components/PasswordField';
 
 export function AccountPage() {
   const [email, setEmail] = useState('');
+  const [role, setRole] = useState<UserRole>('user');
   const [current, setCurrent] = useState('');
   const [next, setNext] = useState('');
   const [confirm, setConfirm] = useState('');
@@ -13,8 +14,9 @@ export function AccountPage() {
 
   const [users, setUsers] = useState<AppUser[]>([]);
   const [me, setMe] = useState<number | null>(null);
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [allowed, setAllowed] = useState<AllowedEmail[]>([]);
   const [newEmail, setNewEmail] = useState('');
-  const [newPassword, setNewPassword] = useState('');
   const [userError, setUserError] = useState('');
   const [userMessage, setUserMessage] = useState('');
   const [adding, setAdding] = useState(false);
@@ -24,6 +26,11 @@ export function AccountPage() {
       const list = await api.listUsers();
       setUsers(list.users);
       setMe(list.me);
+      setIsAdmin(list.isAdmin);
+      if (list.isAdmin) {
+        const emails = await api.listAllowedEmails();
+        setAllowed(emails.emails);
+      }
     } catch (cause) {
       setUserError((cause as Error).message);
     }
@@ -32,7 +39,10 @@ export function AccountPage() {
   useEffect(() => {
     api
       .getAccount()
-      .then((account) => setEmail(account.email))
+      .then((account) => {
+        setEmail(account.email);
+        setRole(account.role);
+      })
       .catch((cause: Error) => setError(cause.message));
     void loadUsers();
   }, [loadUsers]);
@@ -59,21 +69,31 @@ export function AccountPage() {
     }
   };
 
-  const addUser = async (event: React.FormEvent) => {
+  const allow = async (event: React.FormEvent) => {
     event.preventDefault();
     setUserError('');
     setUserMessage('');
     setAdding(true);
     try {
-      const list = await api.createUser(newEmail, newPassword);
-      setUsers(list.users);
-      setUserMessage(`${newEmail} を追加しました。この初期パスワードを本人に伝えてください。`);
+      const result = await api.addAllowedEmail(newEmail);
+      setAllowed(result.emails);
+      setUserMessage(`${newEmail} を許可しました。本人がそのアドレスで新規登録してください。`);
       setNewEmail('');
-      setNewPassword('');
     } catch (cause) {
       setUserError((cause as Error).message);
     } finally {
       setAdding(false);
+    }
+  };
+
+  const unallow = async (entry: AllowedEmail) => {
+    setUserError('');
+    setUserMessage('');
+    try {
+      const result = await api.removeAllowedEmail(entry.email);
+      setAllowed(result.emails);
+    } catch (cause) {
+      setUserError((cause as Error).message);
     }
   };
 
@@ -99,6 +119,12 @@ export function AccountPage() {
           <label htmlFor="account-email">メールアドレス</label>
           <input id="account-email" className="input" value={email} readOnly />
         </div>
+        <p className="hint">
+          権限: <strong>{role === 'admin' ? '管理者' : '一般ユーザー'}</strong>
+          {role === 'admin'
+            ? '（ユーザーの許可・削除、会社情報の変更ができます）'
+            : '（請求書の作成・編集ができます）'}
+        </p>
         <div className="form-actions">
           <button
             type="button"
@@ -150,73 +176,109 @@ export function AccountPage() {
         </form>
       </section>
 
-      <section className="card">
-        <h2 className="card-title">ユーザー（管理者）</h2>
-        <p className="hint">
-          ログインできる人を追加します。追加した人には初期パスワードを伝え、本人がこの画面で変更してください。
-          データ（請求書・顧客・設定）は全員で共有します。
-        </p>
+      {isAdmin ? (
+        <>
+          <section className="card">
+            <h2 className="card-title">ログインを許可するメールアドレス</h2>
+            <p className="hint">
+              ここに追加したアドレスだけが、自分で新規登録できます（パスワードは本人が決めます）。
+              登録が済むと一覧から自動で消えます。
+            </p>
 
-        <table className="table">
-          <thead>
-            <tr>
-              <th>メールアドレス</th>
-              <th>追加日</th>
-              <th />
-            </tr>
-          </thead>
-          <tbody>
-            {users.map((user) => (
-              <tr key={user.id}>
-                <td>
-                  {user.email}
-                  {user.id === me ? <span className="badge">自分</span> : null}
-                </td>
-                <td className="muted">{user.created_at.slice(0, 10)}</td>
-                <td>
-                  {user.id === me ? null : (
-                    <button type="button" className="btn btn-small btn-danger" onClick={() => void removeUser(user)}>
-                      削除
-                    </button>
-                  )}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+            {allowed.length ? (
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>メールアドレス</th>
+                    <th>追加日</th>
+                    <th />
+                  </tr>
+                </thead>
+                <tbody>
+                  {allowed.map((entry) => (
+                    <tr key={entry.email}>
+                      <td>{entry.email}</td>
+                      <td className="muted">{entry.created_at.slice(0, 10)}</td>
+                      <td>
+                        <button
+                          type="button"
+                          className="btn btn-small btn-danger"
+                          onClick={() => void unallow(entry)}
+                        >
+                          取消
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            ) : (
+              <p className="muted">許可済みのメールアドレスはありません。</p>
+            )}
 
-        <form onSubmit={addUser}>
-          <div className="form-row">
-            <div className="field">
-              <label htmlFor="new-user-email">追加するメールアドレス</label>
-              <input
-                id="new-user-email"
-                className="input"
-                type="email"
-                autoComplete="off"
-                value={newEmail}
-                onChange={(event) => setNewEmail(event.target.value)}
-                required
-              />
-            </div>
-            <PasswordField
-              id="new-user-password"
-              label="初期パスワード"
-              autoComplete="new-password"
-              minLength={12}
-              value={newPassword}
-              onChange={setNewPassword}
-            />
-          </div>
-          {userError ? <p className="error">{userError}</p> : null}
-          {userMessage ? <p className="ok">{userMessage}</p> : null}
-          <div className="form-actions">
-            <button type="submit" className="btn btn-primary" disabled={adding}>
-              {adding ? '追加中…' : 'ユーザーを追加'}
-            </button>
-          </div>
-        </form>
-      </section>
+            <form onSubmit={allow}>
+              <div className="form-row">
+                <div className="field">
+                  <label htmlFor="allowed-email">追加するメールアドレス</label>
+                  <input
+                    id="allowed-email"
+                    className="input"
+                    type="email"
+                    autoComplete="off"
+                    value={newEmail}
+                    onChange={(event) => setNewEmail(event.target.value)}
+                    required
+                  />
+                </div>
+              </div>
+              {userError ? <p className="error">{userError}</p> : null}
+              {userMessage ? <p className="ok">{userMessage}</p> : null}
+              <div className="form-actions">
+                <button type="submit" className="btn btn-primary" disabled={adding}>
+                  {adding ? '追加中…' : '許可する'}
+                </button>
+              </div>
+            </form>
+          </section>
+
+          <section className="card">
+            <h2 className="card-title">登録済みユーザー</h2>
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>メールアドレス</th>
+                  <th>権限</th>
+                  <th>登録日</th>
+                  <th />
+                </tr>
+              </thead>
+              <tbody>
+                {users.map((user) => (
+                  <tr key={user.id}>
+                    <td>
+                      {user.email}
+                      {user.id === me ? <span className="badge">自分</span> : null}
+                    </td>
+                    <td className="muted">{user.role === 'admin' ? '管理者' : '一般'}</td>
+                    <td className="muted">{user.created_at.slice(0, 10)}</td>
+                    <td>
+                      {user.id === me ? null : (
+                        <button
+                          type="button"
+                          className="btn btn-small btn-danger"
+                          onClick={() => void removeUser(user)}
+                        >
+                          削除
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </section>
+        </>
+      ) : null}
     </div>
   );
 }

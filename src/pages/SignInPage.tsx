@@ -5,11 +5,9 @@ import { PasswordField } from '../components/PasswordField';
 interface Props {
   onSignedIn: () => void;
   onNeedSignUp: () => void;
-  /** 初回登録の案内を出すか（まだユーザーがいない場合） */
-  showSignUp: boolean;
 }
 
-export function SignInPage({ onSignedIn, onNeedSignUp, showSignUp }: Props) {
+export function SignInPage({ onSignedIn, onNeedSignUp }: Props) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
@@ -64,14 +62,13 @@ export function SignInPage({ onSignedIn, onNeedSignUp, showSignUp }: Props) {
           {busy ? 'サインイン中…' : 'サインイン'}
         </button>
 
-        {showSignUp ? (
-          <p className="hint">
-            アカウントがまだありません。{' '}
-            <button type="button" className="link-button" onClick={onNeedSignUp}>
-              初回登録へ
-            </button>
-          </p>
-        ) : null}
+        <p className="hint">
+          アカウントをお持ちでない方は{' '}
+          <button type="button" className="link-button" onClick={onNeedSignUp}>
+            新規登録
+          </button>
+          （管理者の許可が必要です）
+        </p>
       </form>
     </div>
   );

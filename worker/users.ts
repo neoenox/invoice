@@ -13,12 +13,15 @@ import type { D1Database } from '@cloudflare/workers-types';
  * の2つで補う。DBとsecretの両方が漏れない限り総当たりできない。
  */
 
+export type UserRole = 'admin' | 'user';
+
 export interface UserRow {
   id: number;
   email: string;
   salt: string;
   password_hash: string;
   created_at: string;
+  role: UserRole;
 }
 
 const encoder = new TextEncoder();
@@ -127,16 +130,55 @@ export interface UserSummary {
   id: number;
   email: string;
   created_at: string;
+  role: UserRole;
 }
 
 /** ログインできるユーザーの一覧（パスワード関連は返さない）。 */
 export async function listUsers(db: D1Database): Promise<UserSummary[]> {
-  const result = await db.prepare('SELECT id, email, created_at FROM users ORDER BY id').all<UserSummary>();
+  const result = await db
+    .prepare('SELECT id, email, created_at, role FROM users ORDER BY id')
+    .all<UserSummary>();
   return result.results ?? [];
 }
 
+export interface AllowedEmail {
+  email: string;
+  created_at: string;
+}
+
+/** 登録を許可されているメールアドレス一覧。 */
+export async function listAllowedEmails(db: D1Database): Promise<AllowedEmail[]> {
+  const result = await db
+    .prepare('SELECT email, created_at FROM allowed_emails ORDER BY email')
+    .all<AllowedEmail>();
+  return result.results ?? [];
+}
+
+export async function addAllowedEmail(db: D1Database, email: string): Promise<void> {
+  await db
+    .prepare('INSERT OR IGNORE INTO allowed_emails (email, created_at) VALUES (?, ?)')
+    .bind(normalizeEmail(email), new Date().toISOString())
+    .run();
+}
+
+export async function removeAllowedEmail(db: D1Database, email: string): Promise<void> {
+  await db.prepare('DELETE FROM allowed_emails WHERE email = ?').bind(normalizeEmail(email)).run();
+}
+
+/** このメールアドレスは登録を許可されているか。 */
+export async function isEmailAllowed(db: D1Database, email: string): Promise<boolean> {
+  const row = await db
+    .prepare('SELECT email FROM allowed_emails WHERE email = ?')
+    .bind(normalizeEmail(email))
+    .first<{ email: string }>();
+  return Boolean(row);
+}
+
 export async function userById(db: D1Database, id: number): Promise<UserSummary | null> {
-  return db.prepare('SELECT id, email, created_at FROM users WHERE id = ?').bind(id).first<UserSummary>();
+  return db
+    .prepare('SELECT id, email, created_at, role FROM users WHERE id = ?')
+    .bind(id)
+    .first<UserSummary>();
 }
 
 /** ユーザーを削除する。残り1人のときは削除しない（呼び出し側で判定）。 */
@@ -151,11 +193,12 @@ export async function createUser(
   pepper: string,
   email: string,
   password: string,
+  role: UserRole = 'user',
 ): Promise<number> {
   const stored = await hashPassword(pepper, password);
   const result = await db
-    .prepare('INSERT INTO users (email, salt, password_hash, created_at) VALUES (?, ?, ?, ?)')
-    .bind(normalizeEmail(email), 'pbkdf2', stored, new Date().toISOString())
+    .prepare('INSERT INTO users (email, salt, password_hash, created_at, role) VALUES (?, ?, ?, ?, ?)')
+    .bind(normalizeEmail(email), 'pbkdf2', stored, new Date().toISOString(), role)
     .run();
   return Number(result.meta.last_row_id);
 }
