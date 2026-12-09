@@ -64,12 +64,18 @@ export function toPayload(draft: Draft): InvoiceInput {
     lines: draft.lines.map((line) => ({
       item_id: line.item_id,
       name: line.name,
+      // 不正な数量は invalidQuantityLines() 側で保存自体を止めるので、ここでは 0 に落とすだけにする。
       quantity_milli: parseQuantity(line.quantity) ?? 0,
       unit: line.unit,
       unit_price: Math.max(0, Math.trunc(Number(line.unit_price) || 0)),
       tax_rate: line.tax_rate,
     })),
   };
+}
+
+/** 数量が数値として読めない行の index（0 始まり）。保存や PDF 出力を止める判定に使う。 */
+export function invalidQuantityLines(draft: Draft): number[] {
+  return draft.lines.flatMap((line, index) => (parseQuantity(line.quantity) === null ? [index] : []));
 }
 
 export function draftTotals(draft: Draft) {

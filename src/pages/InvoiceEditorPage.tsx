@@ -4,14 +4,20 @@ import type { Customer, Item } from '../../shared/types';
 import { api } from '../api';
 import { PreviewPane } from '../components/PreviewPane';
 import { downloadBlob } from '../download';
-import { draftTotals, emptyLine, toDraft, toPayload, type Draft, type DraftLine } from '../draft';
+import { draftTotals, emptyLine, invalidQuantityLines, toDraft, toPayload, type Draft, type DraftLine } from '../draft';
 
 const HONORIFICS = ['御中', '様'];
 const TAX_RATES = [10, 8, 0];
 
+/** 数量が読めない行をユーザーに伝える（index は 0 始まり）。 */
+function quantityErrorMessage(index: number): string {
+  return `数量は数字（小数3桁まで）で入力してください（${index + 1}行目）`;
+}
+
 function SaveState({ state, savedAt }: { state: string; savedAt: string }) {
   if (state === 'saving') return <span className="save-state saving">保存中…</span>;
   if (state === 'error') return <span className="save-state error">保存に失敗しました</span>;
+  if (state === 'invalid') return <span className="save-state error">未保存（数量を確認）</span>;
   if (state === 'saved') return <span className="save-state">保存済み {savedAt}</span>;
   return <span className="save-state" />;
 }
@@ -66,6 +72,13 @@ export function InvoiceEditorPage({ id }: { id: number }) {
     if (!draft) return;
     if (skipSave.current) {
       skipSave.current = false;
+      return;
+    }
+    // 不正な数量を 0 で上書き保存しないよう、保存を呼ばずにエラー表示へ切り替える。
+    const invalid = invalidQuantityLines(draft);
+    if (invalid.length) {
+      setSaveState('invalid');
+      setError(quantityErrorMessage(invalid[0]!));
       return;
     }
     const timer = setTimeout(() => void save(draft), 700);
@@ -165,11 +178,23 @@ export function InvoiceEditorPage({ id }: { id: number }) {
   const addLine = () =>
     setDraft((current) => (current ? { ...current, lines: [...current.lines, emptyLine()] } : current));
 
-  const canExport = draft.customer.name.trim().length > 0 && draft.lines.length > 0;
+  const invalidQuantity = invalidQuantityLines(draft);
+  const canExport =
+    draft.customer.name.trim().length > 0 && draft.lines.length > 0 && invalidQuantity.length === 0;
+  const exportBlockedReason = invalidQuantity.length
+    ? quantityErrorMessage(invalidQuantity[0]!)
+    : '宛名と明細を入力してください';
 
   const exportPdf = async () => {
     const current = draftRef.current;
     if (!current) return;
+    // 同じガードをここにも置き、不正な数量のまま保存も PDF 取得もしない。
+    const invalid = invalidQuantityLines(current);
+    if (invalid.length) {
+      setSaveState('invalid');
+      setError(quantityErrorMessage(invalid[0]!));
+      return;
+    }
     setExporting(true);
     setError('');
     try {
@@ -220,7 +245,7 @@ export function InvoiceEditorPage({ id }: { id: number }) {
           className="btn btn-primary"
           onClick={exportPdf}
           disabled={exporting || !canExport}
-          title={canExport ? '' : '宛名と明細を入力してください'}
+          title={canExport ? '' : exportBlockedReason}
         >
           {exporting ? 'PDF生成中…' : 'PDF出力'}
         </button>

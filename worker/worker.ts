@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { formatQuantity, monthEnd, todayISO } from '../shared/calc';
+import { csvCell } from '../shared/csv';
 import { HONORIFICS, type CustomerSnapshot, type InvoiceInput, type InvoiceLine, type Settings } from '../shared/types';
 import { renderInvoiceHtml } from '../server/template';
 import { verifyAccess } from './auth';
@@ -532,12 +533,6 @@ app.post('/api/invoices/preview', async (c) => {
     html: renderInvoiceHtml(draft, settings, { fontHref: base ? `${base}/noto.css` : undefined }),
   });
 });
-
-/** CSV 用のエスケープ（カンマ・引用符・改行を含むときだけ引用する）。 */
-function csvCell(value: string | number): string {
-  const text = String(value);
-  return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
-}
 
 /** 請求書明細を Excel（CSV, UTF-8 BOM）で出力する。一覧の検索・絞り込みを引き継ぐ。 */
 app.get('/api/invoices/export', async (c) => {
