@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api, type AppUser, type UserRole } from '../api';
+import { AuditSection } from '../components/AuditSection';
 import { PasswordField } from '../components/PasswordField';
 
 export function AccountPage() {
@@ -258,6 +259,8 @@ export function AccountPage() {
             {userError ? <p className="error">{userError}</p> : null}
             {userMessage ? <p className="ok">{userMessage}</p> : null}
           </section>
+
+          <AuditSection />
         </>
       ) : null}
     </div>

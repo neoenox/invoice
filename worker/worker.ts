@@ -359,12 +359,24 @@ app.get('/api/users', async (c) => {
 
 /** 承認（pending → active）。管理者のみ。 */
 app.post('/api/users/:id/approve', async (c) => {
-  if (!(await requireAdmin(c))) return c.json({ error: '管理者のみ操作できます' }, 403);
+  const admin = await requireAdmin(c);
+  if (!admin) return c.json({ error: '管理者のみ操作できます' }, 403);
   const body = await readJson(c).catch(() => ({}) as Record<string, unknown>);
   const role: UserRole = body.role === 'admin' ? 'admin' : 'user';
-  if (!(await approveUser(c.env.DB, int(c.req.param('id')), role))) {
+  const targetId = int(c.req.param('id'));
+  if (!(await approveUser(c.env.DB, targetId, role))) {
     return c.json({ error: 'ユーザーが見つかりません' }, 404);
   }
+  // 誰を承認したかは管理者の操作として残す（issue #21）。
+  await repo.recordAudit(
+    c.env.DB,
+    admin.id,
+    { entity: 'user', entityId: targetId },
+    'approve',
+    { status: 'pending' },
+    { status: 'active', role },
+    admin.email,
+  );
   return c.json({ ok: true, users: await listUsers(c.env.DB) });
 });
 
@@ -381,7 +393,66 @@ app.delete('/api/users/:id', async (c) => {
   if (!(await deleteUser(c.env.DB, target))) {
     return c.json({ error: '最後の1人は削除できません' }, 400);
   }
+  await repo.recordAudit(
+    c.env.DB,
+    admin.id,
+    { entity: 'user', entityId: target },
+    'delete',
+    { email: targetUser?.email ?? null, role: targetUser?.role ?? null },
+    undefined,
+    admin.email,
+  );
   return c.json({ ok: true, users: await listUsers(c.env.DB) });
+});
+
+/** 監査ログの閲覧（管理者のみ）。検索と CSV 出力（issue #21）。 */
+app.get('/api/audit', async (c) => {
+  const admin = await requireAdmin(c);
+  if (!admin) return c.json({ error: '管理者のみ操作できます' }, 403);
+  const rows = await repo.listAudit(c.env.DB, admin.id, {
+    limit: int(c.req.query('limit'), 100),
+    entity: str(c.req.query('entity'), 20),
+    query: str(c.req.query('q'), 100),
+  });
+  return c.json({ rows });
+});
+
+app.get('/api/audit/export', async (c) => {
+  const admin = await requireAdmin(c);
+  if (!admin) return c.json({ error: '管理者のみ操作できます' }, 403);
+  const rows = await repo.listAudit(c.env.DB, admin.id, {
+    limit: 500,
+    entity: str(c.req.query('entity'), 20),
+    query: str(c.req.query('q'), 100),
+  });
+
+  const header = ['日時', '操作者', '対象', '対象ID', '請求書ID', '操作', '変更前', '変更後', 'ハッシュ'];
+  const lines = [header.map(csvCell).join(',')];
+  for (const row of [...rows].reverse()) {
+    lines.push(
+      [
+        row.at,
+        row.actor ?? '',
+        row.entity,
+        row.entity_id ?? '',
+        row.invoice_id ?? '',
+        row.action,
+        row.before_json ?? '',
+        row.after_json ?? '',
+        row.hash,
+      ]
+        .map(csvCell)
+        .join(','),
+    );
+  }
+  const body = `\uFEFF${lines.join('\r\n')}\r\n`;
+  return new Response(body, {
+    headers: {
+      'Content-Type': 'text/csv; charset=utf-8',
+      'Content-Disposition': `attachment; filename="audit.csv"; filename*=UTF-8''${encodeURIComponent('監査ログ.csv')}`,
+      'Cache-Control': 'no-store',
+    },
+  });
 });
 
 app.get('/api/account', async (c) => {
@@ -447,7 +518,7 @@ app.put('/api/settings', async (c) => {
     }
   }
 
-  return c.json(await repo.updateSettings(c.env.DB, owner, patch));
+  return c.json(await repo.updateSettings(c.env.DB, owner, patch, await actorEmail(c)));
 });
 
 app.get('/api/customers', async (c) =>
@@ -457,12 +528,18 @@ app.get('/api/customers', async (c) =>
 app.post('/api/customers', async (c) => {
   const customer = normalizeCustomer(await readJson(c));
   if (!customer.name) throw new HttpError(400, '顧客名を入力してください');
-  return c.json(await repo.createCustomer(c.env.DB, (await accountUserId(c))!, customer), 201);
+  return c.json(await repo.createCustomer(c.env.DB, (await accountUserId(c))!, customer, await actorEmail(c)), 201);
 });
 
 app.put('/api/customers/:id', async (c) => {
   const patch = normalizeCustomerPatch(await readJson(c));
-  const updated = await repo.updateCustomer(c.env.DB, (await accountUserId(c))!, int(c.req.param('id')), patch);
+  const updated = await repo.updateCustomer(
+    c.env.DB,
+    (await accountUserId(c))!,
+    int(c.req.param('id')),
+    patch,
+    await actorEmail(c),
+  );
   if (!updated) return c.json({ error: '顧客が見つかりません' }, 404);
   return c.json(updated);
 });
@@ -477,19 +554,30 @@ app.post('/api/items', async (c) => {
   if (!name) throw new HttpError(400, '品目名を入力してください');
   const taxRate = int(body.tax_rate, 10);
   return c.json(
-    await repo.createItem(c.env.DB, (await accountUserId(c))!, {
-      name,
-      unit: str(body.unit, MAX_ITEM_UNIT),
-      unit_price: Math.min(MAX_UNIT_PRICE, Math.max(0, int(body.unit_price, 0))),
-      tax_rate: TAX_RATES.includes(taxRate) ? taxRate : 10,
-    }),
+    await repo.createItem(
+      c.env.DB,
+      (await accountUserId(c))!,
+      {
+        name,
+        unit: str(body.unit, MAX_ITEM_UNIT),
+        unit_price: Math.min(MAX_UNIT_PRICE, Math.max(0, int(body.unit_price, 0))),
+        tax_rate: TAX_RATES.includes(taxRate) ? taxRate : 10,
+      },
+      await actorEmail(c),
+    ),
     201,
   );
 });
 
 app.put('/api/items/:id', async (c) => {
   const patch = normalizeItemPatch(await readJson(c));
-  const updated = await repo.updateItem(c.env.DB, (await accountUserId(c))!, int(c.req.param('id')), patch);
+  const updated = await repo.updateItem(
+    c.env.DB,
+    (await accountUserId(c))!,
+    int(c.req.param('id')),
+    patch,
+    await actorEmail(c),
+  );
   if (!updated) return c.json({ error: '品目が見つかりません' }, 404);
   return c.json(updated);
 });
@@ -507,7 +595,7 @@ app.get('/api/invoices', async (c) =>
 
 app.post('/api/invoices', async (c) => {
   try {
-    return c.json(await repo.createInvoice(c.env.DB, (await accountUserId(c))!), 201);
+    return c.json(await repo.createInvoice(c.env.DB, (await accountUserId(c))!, undefined, await actorEmail(c)), 201);
   } catch (error) {
     if (error instanceof repo.InvoiceNumberConflictError) return c.json({ error: error.message }, 409);
     throw error;

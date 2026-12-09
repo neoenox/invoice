@@ -56,6 +56,20 @@ interface UserList {
   users: AppUser[];
 }
 
+/** 監査ログの1行（管理者のみ取得できる）。 */
+export interface AuditEntry {
+  id: number;
+  entity: string;
+  entity_id: number | null;
+  invoice_id: number | null;
+  action: string;
+  before_json: string | null;
+  after_json: string | null;
+  at: string;
+  actor: string | null;
+  hash: string;
+}
+
 export const api = {
   authStatus: () =>
     request<{
@@ -92,6 +106,14 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ role: role ?? 'user' }),
     }),
+
+  listAudit: (query = '', entity = '') => {
+    const params = new URLSearchParams();
+    if (query) params.set('q', query);
+    if (entity) params.set('entity', entity);
+    const suffix = params.toString();
+    return request<{ rows: AuditEntry[] }>(`/api/audit${suffix ? `?${suffix}` : ''}`);
+  },
 
   getSettings: () => request<Settings>('/api/settings'),
   saveSettings: (body: Record<string, unknown>) =>
