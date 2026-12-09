@@ -131,7 +131,7 @@ npx wrangler tail       # 本番ログ
 | 新規登録 | `src/pages/SignUpPage.tsx`。登録後は管理者の承認待ち（`?token=<SETUP_TOKEN>` 付きなら管理者として即有効） |
 | `GET /api/auth/status` | `{ hasUser, signedIn, email }` |
 | `POST /api/auth/login` | メール＋パスワード |
-| `POST /api/auth/signup` | 初回登録（ユーザーが0人のときだけ・トークン必要） |
+| `POST /api/auth/signup` | 初回登録（ユーザーが0人のときだけ・トークン必要）。トークンは最初の管理者を作るときだけ有効で、使用後は無効になる |
 | `POST /api/auth/logout` | サインアウト（Cookie削除） |
 | `GET /api/users` | ログインできる人の一覧（`{ me, users }`） |
 | `POST /api/users` | ユーザー追加（ログイン中のみ・メール＋初期パスワード） |

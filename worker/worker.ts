@@ -9,6 +9,7 @@ import { gate, clearSessionCookie, sessionCookie, sessionUserId } from './gate';
 import {
   approveUser,
   clearFailures,
+  createFirstAdmin,
   createUser,
   deleteUser,
   findUser,
@@ -291,18 +292,26 @@ app.post('/api/auth/signup', async (c) => {
     return fail(409, 'signup-exists', 'このメールアドレスは登録済みです。サインインしてください。');
   }
 
-  // トークン付き = 管理者として即有効、トークンなし = 一般ユーザー（管理者の承認待ち）
-  const hasToken = Boolean(c.env.SETUP_TOKEN) && safeEqual(token, c.env.SETUP_TOKEN ?? '');
-  if ((await userCount(c.env.DB)) === 0 && !hasToken) {
+  // トークンは「最初の管理者」専用。users が空のときだけ、DB 側の原子判定で1人だけ作る。
+  const hasSetupToken = Boolean(c.env.SETUP_TOKEN) && safeEqual(token, c.env.SETUP_TOKEN ?? '');
+  if (hasSetupToken) {
+    const id = await createFirstAdmin(c.env.DB, c.env.PASSWORD_PEPPER, email, password);
+    if (id === null) {
+      return fail(403, 'signup-token', '初回設定は完了しています。サインインしてください。');
+    }
+    c.header('Set-Cookie', await sessionCookie(c, id));
+    if (formPost) return c.redirect('/', 303);
+    return c.json({ ok: true, email, role: 'admin', status: 'active' }, 201);
+  }
+  if ((await userCount(c.env.DB)) === 0) {
     return fail(403, 'signup-token', '最初の登録には初期設定用のトークンが必要です');
   }
-  const role: UserRole = hasToken ? 'admin' : 'user';
-  const status: UserStatus = hasToken ? 'active' : 'pending';
 
-  const id = await createUser(c.env.DB, c.env.PASSWORD_PEPPER, email, password, role, status);
+  // トークンなし = 一般ユーザー（管理者の承認待ち）
+  const id = await createUser(c.env.DB, c.env.PASSWORD_PEPPER, email, password, 'user', 'pending');
   c.header('Set-Cookie', await sessionCookie(c, id));
   if (formPost) return c.redirect('/', 303);
-  return c.json({ ok: true, email, role, status }, 201);
+  return c.json({ ok: true, email, role: 'user', status: 'pending' }, 201);
 });
 
 app.post('/api/auth/logout', async (c) => {
