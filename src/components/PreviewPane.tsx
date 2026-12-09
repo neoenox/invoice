@@ -32,9 +32,12 @@ export function PreviewPane({ html }: { html: string }) {
       <div className="preview-scale" style={{ height: (contentHeight + MARGIN_PX * 2) * scale }}>
         <div className="sheet" style={{ transform: `scale(${scale})` }}>
           <div className="sheet-pad">
+            {/* テンプレートの HTML を親オリジンで描画しつつ、スクリプトは実行させない（issue #23）。
+                高さ計測で contentDocument を読むため allow-same-origin は必要（allow-scripts は付けない）。 */}
             <iframe
               ref={frameRef}
               title="請求書プレビュー"
+              sandbox="allow-same-origin"
               srcDoc={html}
               onLoad={measure}
               style={{ height: contentHeight }}

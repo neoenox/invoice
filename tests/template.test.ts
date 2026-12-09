@@ -102,3 +102,52 @@ describe('帳票の記載要件', () => {
     expect(html).toContain('&lt;script&gt;');
   });
 });
+
+/**
+ * 差し込みのエスケープ（issue #23）。
+ * タグや引用符を含む入力でも、生の HTML として解釈されないことを確かめる。
+ */
+describe('差し込みのエスケープ', () => {
+  const evil = '<script>alert("x")</script>';
+
+  function evilInvoice(): InvoiceInput {
+    return {
+      ...invoice([{ item_id: null, name: evil, quantity_milli: 1000, unit: '式', unit_price: 1000, tax_rate: 8 }]),
+      issue_date: '2026-12-08',
+      due_date: '2027-01-31',
+      note: evil,
+      customer: { name: evil, department: '', honorific: '御中', postal_code: '', address: '', email: '' },
+    };
+  }
+
+  it('顧客名・備考・品目名のタグと引用符を実体参照にする', () => {
+    const html = renderInvoiceHtml(evilInvoice(), settings);
+    expect(html).not.toContain('<script>');
+    expect(html).toContain('&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;');
+  });
+
+  it('日付と税率はエスケープしても表示は従来どおり', () => {
+    const html = renderInvoiceHtml(evilInvoice(), settings);
+    expect(html).toContain('2026年12月8日');
+    expect(html).toContain('2027年1月31日');
+    expect(html).toContain('8%※');
+    expect(html).toContain('消費税（8%）');
+  });
+
+  it('想定外の日付文字列もエスケープして出す', () => {
+    const html = renderInvoiceHtml({ ...invoice([]), issue_date: '<img src=x onerror=alert(1)>' }, settings);
+    expect(html).not.toContain('<img src=x');
+    expect(html).toContain('&lt;img src=x onerror=alert(1)&gt;');
+  });
+
+  it('税率欄は税区分もエスケープする', () => {
+    const html = renderInvoiceHtml(
+      invoice([
+        { item_id: null, name: '免税品', quantity_milli: 1000, unit: '式', unit_price: 1000, tax_rate: 0, tax_category: '<b>免税</b>' },
+      ]),
+      settings,
+    );
+    expect(html).not.toContain('<b>');
+    expect(html).toContain('&lt;b&gt;免税&lt;/b&gt;');
+  });
+});
