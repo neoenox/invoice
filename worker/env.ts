@@ -12,7 +12,9 @@ export interface Env {
   BROWSER: BrowserWorker;
   /** フォント配信 Worker の URL（例: https://invoice-fonts.xxxx.workers.dev）。空なら同一オリジンの /fonts を使う。 */
   FONT_BASE?: string;
-  /** Access のチームドメイン。空なら認証チェックをしない（ローカル開発用）。 */
+  /** `development` のときだけ、認証設定なしでも localhost からのアクセスを許す（ローカル開発用）。 */
+  ENVIRONMENT?: string;
+  /** Access のチームドメイン。POLICY_AUD と両方設定したときだけ Access に認証を任せる。 */
   TEAM_DOMAIN?: string;
   /** Access アプリケーションの Audience タグ。 */
   POLICY_AUD?: string;

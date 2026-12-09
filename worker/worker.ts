@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { formatQuantity, monthEnd, todayISO } from '../shared/calc';
+import { csvCell } from '../shared/csv';
 import { HONORIFICS, type CustomerSnapshot, type InvoiceInput, type InvoiceLine, type Settings } from '../shared/types';
 import { renderInvoiceHtml } from '../server/template';
 import { verifyAccess } from './auth';
@@ -9,6 +10,7 @@ import { gate, clearSessionCookie, sessionCookie, sessionUserId } from './gate';
 import {
   approveUser,
   clearFailures,
+  createFirstAdmin,
   createUser,
   deleteUser,
   findUser,
@@ -205,7 +207,7 @@ function fontBase(env: Env): string {
   return base || '';
 }
 
-const app = new Hono<{ Bindings: Env }>();
+export const app = new Hono<{ Bindings: Env }>();
 
 // 入口のパスワード（または Access）を最初に通す。
 app.use('*', gate);
@@ -213,6 +215,10 @@ app.use('*', gate);
 app.use('/api/*', async (c, next) => {
   const result = await verifyAccess(c.req.raw, c.env);
   if (!result.ok) return c.json({ error: 'ログインが必要です' }, 401);
+  // 未ログイン（または削除済みユーザーのセッション）のまま各ルートの DB アクセスに進ませない。
+  if (!c.req.path.startsWith('/api/auth/') && !(await accountUserId(c))) {
+    return c.json({ error: 'ログインが必要です' }, 401);
+  }
   await next();
 });
 
@@ -287,18 +293,26 @@ app.post('/api/auth/signup', async (c) => {
     return fail(409, 'signup-exists', 'このメールアドレスは登録済みです。サインインしてください。');
   }
 
-  // トークン付き = 管理者として即有効、トークンなし = 一般ユーザー（管理者の承認待ち）
-  const hasToken = Boolean(c.env.SETUP_TOKEN) && safeEqual(token, c.env.SETUP_TOKEN ?? '');
-  if ((await userCount(c.env.DB)) === 0 && !hasToken) {
+  // トークンは「最初の管理者」専用。users が空のときだけ、DB 側の原子判定で1人だけ作る。
+  const hasSetupToken = Boolean(c.env.SETUP_TOKEN) && safeEqual(token, c.env.SETUP_TOKEN ?? '');
+  if (hasSetupToken) {
+    const id = await createFirstAdmin(c.env.DB, c.env.PASSWORD_PEPPER, email, password);
+    if (id === null) {
+      return fail(403, 'signup-token', '初回設定は完了しています。サインインしてください。');
+    }
+    c.header('Set-Cookie', await sessionCookie(c, id));
+    if (formPost) return c.redirect('/', 303);
+    return c.json({ ok: true, email, role: 'admin', status: 'active' }, 201);
+  }
+  if ((await userCount(c.env.DB)) === 0) {
     return fail(403, 'signup-token', '最初の登録には初期設定用のトークンが必要です');
   }
-  const role: UserRole = hasToken ? 'admin' : 'user';
-  const status: UserStatus = hasToken ? 'active' : 'pending';
 
-  const id = await createUser(c.env.DB, c.env.PASSWORD_PEPPER, email, password, role, status);
+  // トークンなし = 一般ユーザー（管理者の承認待ち）
+  const id = await createUser(c.env.DB, c.env.PASSWORD_PEPPER, email, password, 'user', 'pending');
   c.header('Set-Cookie', await sessionCookie(c, id));
   if (formPost) return c.redirect('/', 303);
-  return c.json({ ok: true, email, role, status }, 201);
+  return c.json({ ok: true, email, role: 'user', status: 'pending' }, 201);
 });
 
 app.post('/api/auth/logout', async (c) => {
@@ -309,7 +323,11 @@ app.post('/api/auth/logout', async (c) => {
 /** ログイン中のユーザー。Access 使用時（Cookie なし）は先頭のユーザーを使う。 */
 async function accountUserId(c: Context<{ Bindings: Env }>): Promise<number | null> {
   const fromCookie = await sessionUserId(c);
-  if (fromCookie) return fromCookie;
+  if (fromCookie) {
+    // 削除済みユーザーの Cookie は無効。実在を確かめてから使う。
+    const row = await c.env.DB.prepare('SELECT id FROM users WHERE id = ?').bind(fromCookie).first<{ id: number }>();
+    return row?.id ?? null;
+  }
   if (!c.env.TEAM_DOMAIN) return null;
   const row = await c.env.DB.prepare('SELECT id FROM users ORDER BY id LIMIT 1').first<{ id: number }>();
   return row?.id ?? null;
@@ -516,12 +534,6 @@ app.post('/api/invoices/preview', async (c) => {
   });
 });
 
-/** CSV 用のエスケープ（カンマ・引用符・改行を含むときだけ引用する）。 */
-function csvCell(value: string | number): string {
-  const text = String(value);
-  return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
-}
-
 /** 請求書明細を Excel（CSV, UTF-8 BOM）で出力する。一覧の検索・絞り込みを引き継ぐ。 */
 app.get('/api/invoices/export', async (c) => {
   const owner = await accountUserId(c);
@@ -578,11 +590,16 @@ app.put('/api/invoices/:id', async (c) => {
   const id = int(c.req.param('id'));
   const owner = (await accountUserId(c))!;
   if (!(await repo.getInvoice(c.env.DB, owner, id))) return c.json({ error: '請求書が見つかりません' }, 404);
-  const input = normalizeInvoice(await readJson(c));
+  const raw = await readJson(c);
+  const input = normalizeInvoice(raw);
   if (!input.number) throw new HttpError(400, '請求書番号を入力してください');
+  // revision 未指定（旧クライアント）は楽観ロックなしで従来どおり保存する。
+  const expectedRevision = raw.revision == null ? null : int(raw.revision, 0);
   try {
-    return c.json(await repo.saveInvoice(c.env.DB, owner, id, input, await actorEmail(c)));
+    return c.json(await repo.saveInvoice(c.env.DB, owner, id, input, await actorEmail(c), expectedRevision));
   } catch (error) {
+    if (error instanceof repo.InvoiceConflictError) return c.json({ error: error.message }, 409);
+    if (error instanceof repo.InvoiceLockedError) return c.json({ error: error.message }, 409);
     if (String(error).includes('UNIQUE')) {
       return c.json({ error: `請求書番号 ${input.number} は既に使われています` }, 409);
     }

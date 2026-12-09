@@ -30,9 +30,27 @@ function readSetupToken(): string {
   return new URLSearchParams(window.location.search).get('token') ?? '';
 }
 
+/** トークンは使い捨て。読み取ったら URL（履歴・Referer）に残さない。ハッシュはそのまま。 */
+function forgetSetupToken(): void {
+  const url = new URL(window.location.href);
+  if (!url.searchParams.has('token')) return;
+  url.searchParams.delete('token');
+  window.history.replaceState(
+    window.history.state,
+    '',
+    `${url.pathname}${url.search}${url.hash}`,
+  );
+}
+
 export function App() {
   const [auth, setAuth] = useState<AuthState>({ phase: 'loading' });
+  const [setupToken] = useState(readSetupToken);
   const [route, setRoute] = useState<Route>(() => parseHash(window.location.hash));
+
+  // トークンは state に取ったので、URL（履歴・Referer）からは消す。
+  useEffect(() => {
+    forgetSetupToken();
+  }, []);
 
   const refresh = useCallback(async () => {
     try {
@@ -46,13 +64,12 @@ export function App() {
         });
         return;
       }
-      const token = readSetupToken();
       const mode = status.hasUser ? 'signin' : 'signup';
-      setAuth({ phase: 'out', hasUser: status.hasUser, token, mode });
+      setAuth({ phase: 'out', hasUser: status.hasUser, token: setupToken, mode });
     } catch {
-      setAuth({ phase: 'out', hasUser: true, token: readSetupToken(), mode: 'signin' });
+      setAuth({ phase: 'out', hasUser: true, token: setupToken, mode: 'signin' });
     }
-  }, []);
+  }, [setupToken]);
 
   useEffect(() => {
     void refresh();

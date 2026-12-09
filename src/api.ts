@@ -120,8 +120,12 @@ export const api = {
   },
   createInvoice: () => request<Invoice>('/api/invoices', { method: 'POST' }),
   getInvoice: (id: number) => request<Invoice>(`/api/invoices/${id}`),
-  saveInvoice: (id: number, body: InvoiceInput) =>
-    request<Invoice>(`/api/invoices/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
+  saveInvoice: (id: number, body: InvoiceInput, revision?: number | null) =>
+    request<Invoice>(`/api/invoices/${id}`, {
+      method: 'PUT',
+      // ローカル版（revision を返さない）には余計なフィールドを送らない。
+      body: JSON.stringify(revision == null ? body : { ...body, revision }),
+    }),
   duplicateInvoice: (id: number) =>
     request<Invoice>(`/api/invoices/${id}/duplicate`, { method: 'POST' }),
   deleteInvoice: (id: number) =>

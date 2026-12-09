@@ -4,14 +4,20 @@ import type { Customer, Item } from '../../shared/types';
 import { api } from '../api';
 import { PreviewPane } from '../components/PreviewPane';
 import { downloadBlob } from '../download';
-import { draftTotals, emptyLine, toDraft, toPayload, type Draft, type DraftLine } from '../draft';
+import { draftTotals, emptyLine, invalidQuantityLines, toDraft, toPayload, type Draft, type DraftLine } from '../draft';
 
 const HONORIFICS = ['御中', '様'];
 const TAX_RATES = [10, 8, 0];
 
+/** 数量が読めない行をユーザーに伝える（index は 0 始まり）。 */
+function quantityErrorMessage(index: number): string {
+  return `数量は数字（小数3桁まで）で入力してください（${index + 1}行目）`;
+}
+
 function SaveState({ state, savedAt }: { state: string; savedAt: string }) {
   if (state === 'saving') return <span className="save-state saving">保存中…</span>;
   if (state === 'error') return <span className="save-state error">保存に失敗しました</span>;
+  if (state === 'invalid') return <span className="save-state error">未保存（数量を確認）</span>;
   if (state === 'saved') return <span className="save-state">保存済み {savedAt}</span>;
   return <span className="save-state" />;
 }
@@ -30,12 +36,17 @@ export function InvoiceEditorPage({ id }: { id: number }) {
   const skipSave = useRef(true);
   const draftRef = useRef<Draft | null>(null);
   draftRef.current = draft;
+  /** サーバーが返した最新の revision（楽観ロック用。未対応のローカル版では null のまま）。 */
+  const revisionRef = useRef<number | null>(null);
+  /** 自動保存を1本ずつ直列に流す（古い内容が新しい内容を上書きするのを防ぐ）。 */
+  const saveQueue = useRef<Promise<unknown>>(Promise.resolve());
 
   useEffect(() => {
     let cancelled = false;
     Promise.all([api.getInvoice(id), api.listCustomers(), api.listItems()])
       .then(([invoice, customerList, itemList]) => {
         if (cancelled) return;
+        revisionRef.current = invoice.revision ?? null;
         setDraft(toDraft(invoice));
         setCustomers(customerList);
         setItems(itemList);
@@ -46,18 +57,31 @@ export function InvoiceEditorPage({ id }: { id: number }) {
     };
   }, [id]);
 
+  /**
+   * 保存は Promise チェーンで直列化する。多重に呼ばれても同時に走るのは1本だけなので、
+   * 先に飛んだ古い保存が後から着地して新しい内容を上書きすることはない。
+   * revision は実行時に読む（直前の保存で更新された値を使う）。
+   */
   const save = useCallback(
-    async (value: Draft) => {
+    (value: Draft): Promise<boolean> => {
       setSaveState('saving');
-      try {
-        await api.saveInvoice(id, toPayload(value));
-        setSavedAt(new Date().toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' }));
-        setSaveState('saved');
-        setError('');
-      } catch (cause) {
-        setSaveState('error');
-        setError((cause as Error).message);
-      }
+      const run = saveQueue.current.then(async (): Promise<boolean> => {
+        try {
+          const saved = await api.saveInvoice(id, toPayload(value), revisionRef.current);
+          revisionRef.current = saved.revision ?? revisionRef.current;
+          setSavedAt(new Date().toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' }));
+          setSaveState('saved');
+          setError('');
+          return true;
+        } catch (cause) {
+          // 409（他の場所で更新）もここで表示する。自動リトライや強制上書きはしない。
+          setSaveState('error');
+          setError((cause as Error).message);
+          return false;
+        }
+      });
+      saveQueue.current = run;
+      return run;
     },
     [id],
   );
@@ -66,6 +90,13 @@ export function InvoiceEditorPage({ id }: { id: number }) {
     if (!draft) return;
     if (skipSave.current) {
       skipSave.current = false;
+      return;
+    }
+    // 不正な数量を 0 で上書き保存しないよう、保存を呼ばずにエラー表示へ切り替える。
+    const invalid = invalidQuantityLines(draft);
+    if (invalid.length) {
+      setSaveState('invalid');
+      setError(quantityErrorMessage(invalid[0]!));
       return;
     }
     const timer = setTimeout(() => void save(draft), 700);
@@ -98,6 +129,8 @@ export function InvoiceEditorPage({ id }: { id: number }) {
   }
 
   const update = (patch: Partial<Draft>) => setDraft((current) => (current ? { ...current, ...patch } : current));
+  /** 発行済みは内容を変更できない（サーバーも 409 で拒否する）。訂正は一覧からの複製で行う。 */
+  const isIssued = draft.status === 'issued';
   const updateLine = (index: number, patch: Partial<DraftLine>) =>
     setDraft((current) =>
       current
@@ -165,15 +198,29 @@ export function InvoiceEditorPage({ id }: { id: number }) {
   const addLine = () =>
     setDraft((current) => (current ? { ...current, lines: [...current.lines, emptyLine()] } : current));
 
-  const canExport = draft.customer.name.trim().length > 0 && draft.lines.length > 0;
+  const invalidQuantity = invalidQuantityLines(draft);
+  const canExport =
+    draft.customer.name.trim().length > 0 && draft.lines.length > 0 && invalidQuantity.length === 0;
+  const exportBlockedReason = invalidQuantity.length
+    ? quantityErrorMessage(invalidQuantity[0]!)
+    : '宛名と明細を入力してください';
 
   const exportPdf = async () => {
     const current = draftRef.current;
     if (!current) return;
+    // 同じガードをここにも置き、不正な数量のまま保存も PDF 取得もしない。
+    const invalid = invalidQuantityLines(current);
+    if (invalid.length) {
+      setSaveState('invalid');
+      setError(quantityErrorMessage(invalid[0]!));
+      return;
+    }
     setExporting(true);
     setError('');
     try {
-      await save(current);
+      // 未完了の保存（デバウンス待ちで飛んだものも含む）が終わってから PDF を取る。
+      // 保存に失敗した（競合した）場合は、古い内容の PDF を出さないよう中断する。
+      if (!(await save(current))) return;
       const { blob, filename } = await api.downloadPdf(id);
       downloadBlob(blob, filename);
       setDraft((value) => (value ? { ...value, status: 'issued' } : value));
@@ -220,16 +267,19 @@ export function InvoiceEditorPage({ id }: { id: number }) {
           className="btn btn-primary"
           onClick={exportPdf}
           disabled={exporting || !canExport}
-          title={canExport ? '' : '宛名と明細を入力してください'}
+          title={canExport ? '' : exportBlockedReason}
         >
           {exporting ? 'PDF生成中…' : 'PDF出力'}
         </button>
       </div>
 
+      {isIssued && (
+        <div className="lock-banner">発行済みのため変更できません。訂正する場合は一覧から複製してください。</div>
+      )}
       {error && <div className="error-banner">{error}</div>}
 
       <div className={`editor-body pane-${pane}`}>
-        <div className="editor-form">
+        <fieldset className="editor-form" disabled={isIssued}>
           <section className="section">
             <div className="section-head">
               <h2>宛先</h2>
@@ -474,7 +524,7 @@ export function InvoiceEditorPage({ id }: { id: number }) {
               onChange={(event) => update({ note: event.target.value })}
             />
           </section>
-        </div>
+        </fieldset>
 
         <div className="editor-preview">
           <PreviewPane html={html} />

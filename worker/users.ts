@@ -176,6 +176,31 @@ export async function createUser(
   return Number(result.meta.last_row_id);
 }
 
+/**
+ * 最初の管理者を作る。users が空のときだけ成功する。
+ *
+ * 判定と挿入を1文（`INSERT ... SELECT ... WHERE NOT EXISTS`）で行い、DB 側で原子的に
+ * 保証するので、同時に呼ばれても管理者は1人しかできない。既にユーザーがいれば null。
+ * 初期設定トークン（SETUP_TOKEN）の用途はこの1人だけで、2人目以降には使えない。
+ */
+export async function createFirstAdmin(
+  db: D1Database,
+  pepper: string,
+  email: string,
+  password: string,
+): Promise<number | null> {
+  const stored = await hashPassword(pepper, password);
+  const result = await db
+    .prepare(
+      `INSERT INTO users (email, salt, password_hash, created_at, role, status)
+       SELECT ?, 'pbkdf2', ?, ?, 'admin', 'active'
+       WHERE NOT EXISTS (SELECT 1 FROM users)`,
+    )
+    .bind(normalizeEmail(email), stored, new Date().toISOString())
+    .run();
+  return result.meta.changes > 0 ? Number(result.meta.last_row_id) : null;
+}
+
 /** 承認する（pending → active）。ロールも同時に変えられる。 */
 export async function approveUser(
   db: D1Database,

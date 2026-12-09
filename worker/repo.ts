@@ -26,6 +26,7 @@ interface InvoiceRow {
   note: string;
   created_at: string;
   updated_at: string;
+  revision: number;
 }
 
 interface LineRow {
@@ -266,6 +267,7 @@ function toInvoice(row: InvoiceRow, lines: InvoiceLine[]): Invoice {
     created_at: row.created_at,
     updated_at: row.updated_at,
     totals: computeTotals(lines),
+    revision: row.revision ?? 1,
   };
 }
 
@@ -356,27 +358,96 @@ export async function createInvoice(db: D1Database, owner: number, issueDate = t
   return (await getInvoice(db, owner, id))!;
 }
 
-/** 請求書を保存する。明細の入れ替えと監査ログを1トランザクション（D1 batch）で行う。 */
+/**
+ * 発行済みの請求書を内容変更して保存しようとしたときのエラー。
+ * HTTP への変換（409）は呼び出し側（worker.ts）で行う。
+ */
+export class InvoiceLockedError extends Error {
+  constructor() {
+    super('発行済みの請求書は変更できません。訂正する場合は複製してください。');
+    this.name = 'InvoiceLockedError';
+  }
+}
+
+/**
+ * 画面が読んだ revision と DB の revision が食い違ったときのエラー（issue #7）。
+ * 並行した自動保存で古い内容が新しい内容を上書きするのを防ぐ。
+ * HTTP への変換（409）は呼び出し側（worker.ts）で行う。
+ */
+export class InvoiceConflictError extends Error {
+  constructor() {
+    super('他の場所で更新されています。画面を再読み込みしてください。');
+    this.name = 'InvoiceConflictError';
+  }
+}
+
+/**
+ * 発行済みでも保存してよいか（＝内容が変わっていないか）を判定するための正規化。
+ * 明細は順序も比較対象にする。status は発行の判定に含めない（サーバー側で維持する）。
+ */
+function invoiceContent(input: InvoiceInput): string {
+  return JSON.stringify([
+    input.number,
+    input.issue_date,
+    input.due_date,
+    [
+      input.customer.name,
+      input.customer.department,
+      input.customer.honorific,
+      input.customer.postal_code,
+      input.customer.address,
+      input.customer.email,
+    ],
+    input.note,
+    input.lines.map((line) => [
+      line.item_id ?? null,
+      line.name,
+      line.quantity_milli,
+      line.unit,
+      line.unit_price,
+      line.tax_rate,
+    ]),
+  ]);
+}
+
+/**
+ * 請求書を保存する。明細の入れ替えと監査ログを1トランザクション（D1 batch）で行う。
+ * 発行済みは内容の変更を拒否する（同一内容の保存は no-op）。status は保存しない。
+ *
+ * `expectedRevision` を渡すと楽観ロックを行う（issue #7）。読んでから書くまでの間に
+ * 他の保存が入る TOCTOU は残るが、クライアントの直列化と併用すれば実用上は防げる。
+ */
 export async function saveInvoice(
   db: D1Database,
   owner: number,
   id: number,
   input: InvoiceInput,
   actor?: string | null,
+  expectedRevision?: number | null,
 ): Promise<Invoice> {
   const before = await getInvoice(db, owner, id);
+  // revision の判定は発行済みロックより先に行う。
+  // 古い画面からの保存は、内容が同じでも「別の更新に追い越された」ことを伝える。
+  if (before && expectedRevision != null && (before.revision ?? 1) !== expectedRevision) {
+    throw new InvoiceConflictError();
+  }
+  if (before?.status === 'issued') {
+    // PDF 出力直後の自動保存は内容が同じなので通す（409 にしない）。
+    if (invoiceContent(before) !== invoiceContent(input)) throw new InvoiceLockedError();
+    return before;
+  }
   const now = new Date().toISOString();
   await db.batch([
     db
       .prepare(
-        `UPDATE invoices SET number = ?, issue_date = ?, due_date = ?, status = ?, customer_json = ?, note = ?, updated_at = ?
+        `UPDATE invoices SET number = ?, issue_date = ?, due_date = ?, customer_json = ?, note = ?,
+                updated_at = ?, revision = revision + 1
          WHERE id = ? AND owner_id = ?`,
       )
       .bind(
         input.number,
         input.issue_date,
         input.due_date,
-        input.status,
         JSON.stringify(input.customer),
         input.note,
         now,
@@ -385,7 +456,8 @@ export async function saveInvoice(
       ),
     db.prepare('DELETE FROM invoice_lines WHERE invoice_id = ?').bind(id),
     ...insertLines(db, id, input.lines),
-    auditStatement(db, owner, id, 'update', before, input, actor),
+    // 監査ログには実際に保存された status を残す（input.status は使わない）。
+    auditStatement(db, owner, id, 'update', before, { ...input, status: before?.status ?? 'draft' }, actor),
   ]);
   return (await getInvoice(db, owner, id))!;
 }
@@ -445,6 +517,8 @@ export async function setInvoiceStatus(
   status: string,
   actor?: string | null,
 ): Promise<void> {
+  // 発行は revision を増やさない。PDF 出力直後にクライアントが「発行済み + 同一内容」を
+  // 保存しに来る（no-op）ので、ここで増やすとその保存が 409 になってしまう。
   await db.batch([
     db
       .prepare('UPDATE invoices SET status = ?, updated_at = ? WHERE id = ? AND owner_id = ?')

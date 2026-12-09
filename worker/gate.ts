@@ -10,6 +10,9 @@ import { safeEqual } from './users';
  *  - `/api/auth/*` は未ログインでも通す（サインイン・初回登録）
  *  - それ以外の `/api/*` は未ログインなら 401
  * Cloudflare Access（TEAM_DOMAIN / POLICY_AUD）を設定した場合はそちらに任せる。
+ *
+ * 認証の設定が無いまま公開されるのを避けるため、設定不備は 500 にする（fail-closed）。
+ * 認証なしで通すのは、明示的な開発モード（ENVIRONMENT=development）かつ localhost のときだけ。
  */
 
 export const SESSION_COOKIE = 'invoice_auth';
@@ -69,32 +72,76 @@ export function clearSessionCookie(): string {
   return `${SESSION_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`;
 }
 
-export async function gate(c: Context<{ Bindings: Env }>, next: Next): Promise<Response | void> {
-  // Access を使っているなら Access 側の認証に任せる。
-  if (c.env.TEAM_DOMAIN && c.env.POLICY_AUD) return next();
-  // 未設定ならローカル開発とみなして通す。
-  if (!c.env.PASSWORD_PEPPER || !c.env.SESSION_SECRET) return next();
+/** 認証なしで通してよいホスト（開発モードのときだけ使う）。 */
+const DEV_HOSTS = new Set(['localhost', '127.0.0.1', '::1']);
 
-  const userId = await sessionUserId(c);
-  if (userId) {
-    // 承認待ち（pending）のユーザーはログインできてもアプリは使えない。
-    const row = await c.env.DB
-      .prepare('SELECT status FROM users WHERE id = ?')
-      .bind(userId)
-      .first<{ status: string }>();
-    if (row && row.status !== 'active') {
-      const apiPath = c.req.path;
-      if (apiPath.startsWith('/api/') && !apiPath.startsWith('/api/auth/')) {
-        return c.json({ error: '管理者の承認待ちです。承認されるまでお待ちください。' }, 403);
-      }
-    }
-    return next();
+function isDevHost(c: Context<{ Bindings: Env }>): boolean {
+  const host = (c.req.header('host') ?? new URL(c.req.url).host).toLowerCase();
+  const name = host.startsWith('[')
+    ? host.slice(1, host.indexOf(']'))
+    : host.includes('::')
+      ? host // ブラケットの無い IPv6（ポートは付かない）
+      : (host.split(':')[0] ?? '');
+  return DEV_HOSTS.has(name);
+}
+
+function configError(c: Context<{ Bindings: Env }>): Response {
+  return c.json({ error: '認証の設定が不完全です。管理者に連絡してください。' }, 500);
+}
+
+export async function gate(c: Context<{ Bindings: Env }>, next: Next): Promise<Response | void> {
+  const accessOn = Boolean(c.env.TEAM_DOMAIN && c.env.POLICY_AUD);
+  const accessHalf = Boolean(c.env.TEAM_DOMAIN) !== Boolean(c.env.POLICY_AUD);
+  const passwordOn = Boolean(c.env.PASSWORD_PEPPER && c.env.SESSION_SECRET);
+  const passwordHalf = Boolean(c.env.PASSWORD_PEPPER) !== Boolean(c.env.SESSION_SECRET);
+
+  // Access を使っているなら Access 側の認証に任せる。
+  if (accessOn) return next();
+  // 片方だけ設定されているのは設定不備。データに触れずに落とす。
+  if (accessHalf || passwordHalf) return configError(c);
+
+  if (!passwordOn) {
+    // 認証の設定が無い。開発モードの localhost だけ通す。
+    if (c.env.ENVIRONMENT === 'development' && isDevHost(c)) return next();
+    return configError(c);
   }
 
-  const path = c.req.path;
-  if (path.startsWith('/api/auth/')) return next();
-  if (path.startsWith('/api/')) return c.json({ error: 'ログインが必要です' }, 401);
+  const userId = await sessionUserId(c);
+  if (!userId) return signedOut(c, next, false);
 
-  // 画面のファイルは返す（サインイン画面を出すのは React 側）。
+  // 署名が正しくても、削除済みのユーザーは未ログイン扱いにする。
+  const row = await c.env.DB.prepare('SELECT status FROM users WHERE id = ?')
+    .bind(userId)
+    .first<{ status: string }>();
+  if (!row) return signedOut(c, next, true);
+
+  // 承認待ち（pending）のユーザーはログインできてもアプリは使えない。
+  if (row.status !== 'active' && isProtectedApiPath(c.req.path)) {
+    return c.json({ error: '管理者の承認待ちです。承認されるまでお待ちください。' }, 403);
+  }
   return next();
+}
+
+/** ログインが要る API（`/api/auth/*` は未ログインでも通す）。 */
+function isProtectedApiPath(path: string): boolean {
+  return path.startsWith('/api/') && !path.startsWith('/api/auth/');
+}
+
+/**
+ * 未ログインのときの応答。セッションのユーザーが削除済みなら Cookie も消す。
+ * 画面（HTML/JS/CSS）は従来どおり配信し、サインイン画面を出すのは React 側に任せる。
+ */
+async function signedOut(
+  c: Context<{ Bindings: Env }>,
+  next: Next,
+  clearCookie: boolean,
+): Promise<Response | void> {
+  if (isProtectedApiPath(c.req.path)) {
+    const response = c.json({ error: 'ログインが必要です' }, 401);
+    if (clearCookie) response.headers.append('Set-Cookie', clearSessionCookie());
+    return response;
+  }
+
+  await next();
+  if (clearCookie) c.header('Set-Cookie', clearSessionCookie(), { append: true });
 }
