@@ -43,6 +43,7 @@ import {
   type UserStatus,
 } from './users';
 import { PdfUnavailableError, renderPdf } from './pdf';
+import { acquirePdfSlot, retryAfterSeconds } from './pdf-guard';
 import * as repo from './repo';
 
 /** 無料枠の CPU 10ms を守るため、アップロード画像は 200KB まで。 */
@@ -756,14 +757,37 @@ app.post('/api/invoices/:id/pdf', async (c) => {
     hankoUrl,
     fontHref: base ? `${base}/noto.css` : undefined,
   });
-  const pdf = await renderPdf(html, c.env);
 
-  const hash = await repo.hashBytes(pdf);
-  const key = `issued/${owner}/${id}/${hash}.pdf`;
-  await c.env.ASSETS_KV.put(key, pdf);
-  await repo.markIssued(c.env.DB, owner, id, { hash, key, actor: await actorEmail(c) });
+  // 回数制限と同時実行制御（issue #15）。描画の前に枠を取り、必ず finally で返す。
+  const slot = await acquirePdfSlot(c.env.DB, owner);
+  if (!slot.ok) {
+    const retryAfter = retryAfterSeconds(slot.retryAt);
+    c.header('Retry-After', String(retryAfter));
+    return c.json(
+      {
+        error: slot.message,
+        retryAt: new Date(slot.retryAt).toISOString(),
+        retry_after_seconds: retryAfter,
+      },
+      slot.reason === 'rate-limit' ? 429 : 503,
+    );
+  }
 
-  return pdfResponse(pdf, invoice);
+  try {
+    const pdf = await renderPdf(html, c.env);
+    const hash = await repo.hashBytes(pdf);
+    const key = `issued/${owner}/${id}/${hash}.pdf`;
+    await c.env.ASSETS_KV.put(key, pdf);
+    await repo.markIssued(c.env.DB, owner, id, { hash, key, actor: await actorEmail(c) });
+
+    // 残量を返して、どこまで使ったか見えるようにする。
+    console.log(`pdf render owner=${owner} invoice=${id} remaining=${slot.remaining}`);
+    const response = pdfResponse(pdf, invoice);
+    response.headers.set('X-Pdf-Quota-Remaining', String(slot.remaining));
+    return response;
+  } finally {
+    await slot.release();
+  }
 });
 
 /** ロゴ・印影の配信（KV）。該当しないパスは Static Assets（React のJS/CSS）へ流す。 */
