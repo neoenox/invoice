@@ -897,9 +897,14 @@ select.input {
   .page-head,
   .toolbar,
   .form-row,
-  .editor-topbar {
+  .editor-topbar,
+  .section-head {
     flex-wrap: wrap;
     gap: 8px;
+  }
+
+  .section-head .input-inline {
+    width: 100%;
   }
 
   .field,
