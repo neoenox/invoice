@@ -59,7 +59,9 @@ async function fetchPdfText(id: number) {
     const content = await page.getTextContent();
     text += content.items.map((item) => ('str' in item ? item.str : '')).join('');
   }
-  return { text: text.replace(/\s+/g, ''), pages: doc.numPages };
+  // フォントによっては ToUnicode が康熙部首（U+2F00 帯）を返す（例: 月 → ⽉）ので、
+  // 抽出テキストは NFKC で揃えてから比較する。
+  return { text: text.normalize('NFKC').replace(/\s+/g, ''), pages: doc.numPages };
 }
 
 beforeAll(async () => {
