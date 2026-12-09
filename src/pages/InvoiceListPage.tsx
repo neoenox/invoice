@@ -10,6 +10,7 @@ export function InvoiceListPage({ go }: { go: (hash: string) => void }) {
   const [status, setStatus] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
+  const [exporting, setExporting] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -62,6 +63,19 @@ export function InvoiceListPage({ go }: { go: (hash: string) => void }) {
     }
   };
 
+  const exportCsv = async () => {
+    setError('');
+    setExporting(true);
+    try {
+      const { blob, filename } = await api.exportInvoicesCsv(query.trim(), status);
+      downloadBlob(blob, filename);
+    } catch (cause) {
+      setError((cause as Error).message);
+    } finally {
+      setExporting(false);
+    }
+  };
+
   return (
     <div className="page">
       <header className="page-head">
@@ -69,9 +83,14 @@ export function InvoiceListPage({ go }: { go: (hash: string) => void }) {
           <h1>請求書</h1>
           <p className="muted">{rows.length} 件</p>
         </div>
-        <button type="button" className="btn btn-primary" onClick={() => go('#/invoices/new')}>
-          ＋ 新規作成
-        </button>
+        <div className="head-actions">
+          <button type="button" className="btn" onClick={() => void exportCsv()} disabled={exporting || !rows.length}>
+            {exporting ? '出力中…' : 'Excel出力'}
+          </button>
+          <button type="button" className="btn btn-primary" onClick={() => go('#/invoices/new')}>
+            ＋ 新規作成
+          </button>
+        </div>
       </header>
 
       <div className="toolbar">

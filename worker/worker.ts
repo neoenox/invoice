@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import type { Context } from 'hono';
-import { monthEnd, todayISO } from '../shared/calc';
+import { formatQuantity, monthEnd, todayISO } from '../shared/calc';
 import { HONORIFICS, type CustomerSnapshot, type InvoiceInput, type InvoiceLine, type Settings } from '../shared/types';
 import { renderInvoiceHtml } from '../server/template';
 import { verifyAccess } from './auth';
@@ -489,6 +489,58 @@ app.post('/api/invoices/preview', async (c) => {
   const base = fontBase(c.env);
   return c.json({
     html: renderInvoiceHtml(draft, settings, { fontHref: base ? `${base}/noto.css` : undefined }),
+  });
+});
+
+/** CSV 用のエスケープ（カンマ・引用符・改行を含むときだけ引用する）。 */
+function csvCell(value: string | number): string {
+  const text = String(value);
+  return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+}
+
+/** 請求書明細を Excel（CSV, UTF-8 BOM）で出力する。一覧の検索・絞り込みを引き継ぐ。 */
+app.get('/api/invoices/export', async (c) => {
+  const owner = await accountUserId(c);
+  if (!owner) return c.json({ error: 'ログインが必要です' }, 401);
+
+  const rows = await repo.exportRows(
+    c.env.DB,
+    owner,
+    str(c.req.query('q'), 100),
+    str(c.req.query('status'), 10),
+  );
+
+  const header = ['請求書番号', '顧客名', '発行日', '支払期限', '状態', '品目', '数量', '単位', '単価', '金額', '税率(%)'];
+  const lines = [header.map(csvCell).join(',')];
+  for (const row of rows) {
+    lines.push(
+      [
+        row.number,
+        row.customer_name,
+        row.issue_date,
+        row.due_date,
+        row.status === 'issued' ? '発行済み' : '下書き',
+        row.item_name,
+        formatQuantity(row.quantity_milli),
+        row.unit,
+        row.unit_price,
+        row.amount,
+        row.tax_rate,
+      ]
+        .map(csvCell)
+        .join(','),
+    );
+  }
+
+  // Excel が UTF-8 と判別できるよう BOM を付け、改行は CRLF にする。
+  const body = `\uFEFF${lines.join('\r\n')}\r\n`;
+  const stamp = todayISO().replace(/-/g, '');
+  return new Response(body, {
+    headers: {
+      'Content-Type': 'text/csv; charset=utf-8',
+      'Content-Disposition': `attachment; filename="invoices-${stamp}.csv"; filename*=UTF-8''${encodeURIComponent(`請求書一覧_${stamp}.csv`)}`,
+      'Cache-Control': 'no-store',
+    },
   });
 });
 

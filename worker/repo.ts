@@ -547,3 +547,84 @@ export async function listInvoices(
     };
   });
 }
+
+export interface ExportRow {
+  number: string;
+  issue_date: string;
+  due_date: string;
+  status: string;
+  customer_name: string;
+  item_name: string;
+  quantity_milli: number;
+  unit: string;
+  unit_price: number;
+  amount: number;
+  tax_rate: number;
+}
+
+/**
+ * Excel（CSV）出力用に、明細1行＝1レコードで返す。
+ * フィルタ（検索語・状態）は一覧画面と同じ条件を使う。
+ */
+export async function exportRows(
+  db: D1Database,
+  owner: number,
+  query: string,
+  status: string,
+): Promise<ExportRow[]> {
+  const where: string[] = ['i.owner_id = ?'];
+  const params: (string | number)[] = [owner];
+  if (query) {
+    const pattern = `%${escapeLike(query)}%`;
+    where.push("(i.number LIKE ? ESCAPE '\\' OR i.customer_json LIKE ? ESCAPE '\\')");
+    params.push(pattern, pattern);
+  }
+  if (status) {
+    where.push('i.status = ?');
+    params.push(status);
+  }
+
+  const sql = `SELECT i.number, i.issue_date, i.due_date, i.status, i.customer_json,
+                      l.name AS line_name, l.quantity_milli, l.unit, l.unit_price, l.tax_rate
+               FROM invoices i
+               LEFT JOIN invoice_lines l ON l.invoice_id = i.id
+               WHERE ${where.join(' AND ')}
+               ORDER BY i.issue_date DESC, i.id DESC, l.position, l.id`;
+
+  const joined = rows<{
+    number: string;
+    issue_date: string;
+    due_date: string;
+    status: string;
+    customer_json: string;
+    line_name: string | null;
+    quantity_milli: number | null;
+    unit: string | null;
+    unit_price: number | null;
+    tax_rate: number | null;
+  }>(await db.prepare(sql).bind(...params).all());
+
+  return joined.map((row) => {
+    let customerName = '';
+    try {
+      customerName = (JSON.parse(row.customer_json) as CustomerSnapshot).name;
+    } catch {
+      customerName = '';
+    }
+    const quantityMilli = row.quantity_milli ?? 0;
+    const unitPrice = row.unit_price ?? 0;
+    return {
+      number: row.number,
+      issue_date: row.issue_date,
+      due_date: row.due_date,
+      status: row.status,
+      customer_name: customerName,
+      item_name: row.line_name ?? '',
+      quantity_milli: quantityMilli,
+      unit: row.unit ?? '',
+      unit_price: unitPrice,
+      amount: Math.floor((quantityMilli * unitPrice) / 1000),
+      tax_rate: row.tax_rate ?? 0,
+    };
+  });
+}

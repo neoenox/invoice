@@ -129,6 +129,30 @@ export const api = {
   preview: (body: InvoiceInput) =>
     request<{ html: string }>('/api/invoices/preview', { method: 'POST', body: JSON.stringify(body) }),
 
+  exportInvoicesCsv: async (query: string, status: string): Promise<{ blob: Blob; filename: string }> => {
+    const params = new URLSearchParams();
+    if (query) params.set('q', query);
+    if (status) params.set('status', status);
+    const suffix = params.toString();
+    const response = await fetch(`/api/invoices/export${suffix ? `?${suffix}` : ''}`);
+    if (!response.ok) {
+      let message = `${response.status} ${response.statusText}`;
+      try {
+        const body = (await response.json()) as { error?: string };
+        if (body?.error) message = body.error;
+      } catch {
+        /* JSON でない場合はそのまま */
+      }
+      throw new ApiError(message, response.status);
+    }
+    const disposition = response.headers.get('Content-Disposition') ?? '';
+    const encoded = /filename\*=UTF-8''([^;]+)/i.exec(disposition);
+    return {
+      blob: await response.blob(),
+      filename: encoded?.[1] ? decodeURIComponent(encoded[1]) : 'invoices.csv',
+    };
+  },
+
   downloadPdf: async (id: number): Promise<{ blob: Blob; filename: string }> => {
     const response = await fetch(`/api/invoices/${id}/pdf`, { method: 'POST' });
     if (!response.ok) {
