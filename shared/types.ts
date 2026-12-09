@@ -66,6 +66,11 @@ export interface Invoice extends InvoiceInput {
   totals: Totals;
   /** 楽観ロック用。ローカル版（server/repo.ts）は返さないため任意。 */
   revision?: number;
+  /** 発行時のスナップショット（issue #12）。未発行なら null/未定義。 */
+  issued_at?: string | null;
+  issued_by?: string | null;
+  issued_hash?: string | null;
+  issued_pdf_key?: string | null;
 }
 
 export interface InvoiceSummary {
