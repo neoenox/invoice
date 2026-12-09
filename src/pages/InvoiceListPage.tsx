@@ -69,7 +69,7 @@ export function InvoiceListPage({ go }: { go: (hash: string) => void }) {
           <h1>請求書</h1>
           <p className="muted">{rows.length} 件</p>
         </div>
-        <button className="btn btn-primary" onClick={() => go('#/invoices/new')}>
+        <button type="button" className="btn btn-primary" onClick={() => go('#/invoices/new')}>
           ＋ 新規作成
         </button>
       </header>
@@ -90,6 +90,7 @@ export function InvoiceListPage({ go }: { go: (hash: string) => void }) {
 
       {error && <p className="error">{error}</p>}
 
+      <div className="table-scroll">
       <table className="table">
         <thead>
           <tr>
@@ -120,13 +121,13 @@ export function InvoiceListPage({ go }: { go: (hash: string) => void }) {
                 </span>
               </td>
               <td className="actions">
-                <button className="btn btn-small" onClick={() => download(row)}>
+                <button type="button" className="btn btn-small" onClick={() => download(row)}>
                   PDF
                 </button>
-                <button className="btn btn-small" onClick={() => duplicate(row.id)}>
+                <button type="button" className="btn btn-small" onClick={() => duplicate(row.id)}>
                   複製
                 </button>
-                <button className="btn btn-small btn-danger" onClick={() => remove(row)}>
+                <button type="button" className="btn btn-small btn-danger" onClick={() => remove(row)}>
                   削除
                 </button>
               </td>
@@ -141,6 +142,7 @@ export function InvoiceListPage({ go }: { go: (hash: string) => void }) {
           )}
         </tbody>
       </table>
+      </div>
     </div>
   );
 }

@@ -80,7 +80,7 @@ export function CustomersPage() {
           <h1>顧客</h1>
           <p className="muted">請求書の宛先として選択できます。</p>
         </div>
-        <button className="btn" onClick={startNew}>
+        <button type="button" className="btn" onClick={startNew}>
           ＋ 新規
         </button>
       </header>
@@ -97,6 +97,7 @@ export function CustomersPage() {
               アーカイブも表示
             </label>
           </div>
+          <div className="table-scroll">
           <table className="table compact">
             <thead>
               <tr>
@@ -110,7 +111,7 @@ export function CustomersPage() {
               {rows.map((customer) => (
                 <tr key={customer.id} className={customer.is_archived ? 'archived' : ''}>
                   <td>
-                    <button className="link-button" onClick={() => startEdit(customer)}>
+                    <button type="button" className="link-button" onClick={() => startEdit(customer)}>
                       {customer.name}
                     </button>
                     <div className="sub">{customer.address}</div>
@@ -118,10 +119,10 @@ export function CustomersPage() {
                   <td>{customer.department}</td>
                   <td>{customer.is_archived ? 'アーカイブ' : '有効'}</td>
                   <td className="actions">
-                    <button className="btn btn-small" onClick={() => startEdit(customer)}>
+                    <button type="button" className="btn btn-small" onClick={() => startEdit(customer)}>
                       編集
                     </button>
-                    <button className="btn btn-small" onClick={() => toggleArchive(customer)}>
+                    <button type="button" className="btn btn-small" onClick={() => toggleArchive(customer)}>
                       {customer.is_archived ? '復帰' : 'アーカイブ'}
                     </button>
                   </td>
@@ -136,6 +137,7 @@ export function CustomersPage() {
               )}
             </tbody>
           </table>
+          </div>
         </div>
 
         <div className="pane form-pane">
@@ -190,7 +192,7 @@ export function CustomersPage() {
             />
           </label>
           <div className="form-actions">
-            <button className="btn btn-primary" onClick={submit} disabled={!form.name.trim()}>
+            <button type="button" className="btn btn-primary" onClick={submit} disabled={!form.name.trim()}>
               {editingId === null ? '追加' : '保存'}
             </button>
           </div>

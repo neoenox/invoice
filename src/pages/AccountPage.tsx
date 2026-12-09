@@ -169,6 +169,7 @@ export function AccountPage() {
             </p>
 
             {pending.length ? (
+              <div className="table-scroll">
               <table className="table">
                 <thead>
                   <tr>
@@ -211,6 +212,7 @@ export function AccountPage() {
                   ))}
                 </tbody>
               </table>
+              </div>
             ) : (
               <p className="muted">承認待ちのユーザーはいません。</p>
             )}
@@ -218,6 +220,7 @@ export function AccountPage() {
 
           <section className="card">
             <h2 className="card-title">利用中のユーザー</h2>
+            <div className="table-scroll">
             <table className="table">
               <thead>
                 <tr>
@@ -251,6 +254,7 @@ export function AccountPage() {
                 ))}
               </tbody>
             </table>
+            </div>
             {userError ? <p className="error">{userError}</p> : null}
             {userMessage ? <p className="ok">{userMessage}</p> : null}
           </section>

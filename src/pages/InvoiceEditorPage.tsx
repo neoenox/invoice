@@ -194,6 +194,7 @@ export function InvoiceEditorPage({ id }: { id: number }) {
         </span>
         <SaveState state={saveState} savedAt={savedAt} />
         <button
+          type="button"
           className="btn btn-primary"
           onClick={exportPdf}
           disabled={exporting || !canExport}
@@ -252,7 +253,7 @@ export function InvoiceEditorPage({ id }: { id: number }) {
               />
             </label>
             <div className="form-row">
-              <label className="field" style={{ width: 130 }}>
+              <label className="field field-fixed">
                 <span>郵便番号</span>
                 <input
                   className="input"
@@ -316,7 +317,7 @@ export function InvoiceEditorPage({ id }: { id: number }) {
           <section className="section">
             <div className="section-head">
               <h2>明細</h2>
-              <button className="btn btn-small" onClick={addLine}>
+              <button type="button" className="btn btn-small" onClick={addLine}>
                 ＋ 行を追加
               </button>
             </div>
@@ -325,6 +326,7 @@ export function InvoiceEditorPage({ id }: { id: number }) {
                 <option key={item.id} value={item.name} />
               ))}
             </datalist>
+            <div className="lines-scroll">
             <table className="lines-input">
               <thead>
                 <tr>
@@ -393,16 +395,16 @@ export function InvoiceEditorPage({ id }: { id: number }) {
                         </select>
                       </td>
                       <td className="c-ops">
-                        <button className="icon-btn" title="上へ" onClick={() => moveLine(index, -1)}>
+                        <button type="button" className="icon-btn" title="上へ" onClick={() => moveLine(index, -1)}>
                           ↑
                         </button>
-                        <button className="icon-btn" title="下へ" onClick={() => moveLine(index, 1)}>
+                        <button type="button" className="icon-btn" title="下へ" onClick={() => moveLine(index, 1)}>
                           ↓
                         </button>
-                        <button className="icon-btn" title="複製" onClick={() => duplicateLine(index)}>
+                        <button type="button" className="icon-btn" title="複製" onClick={() => duplicateLine(index)}>
                           ⧉
                         </button>
-                        <button className="icon-btn danger" title="削除" onClick={() => removeLine(index)}>
+                        <button type="button" className="icon-btn danger" title="削除" onClick={() => removeLine(index)}>
                           ×
                         </button>
                       </td>
@@ -418,6 +420,7 @@ export function InvoiceEditorPage({ id }: { id: number }) {
                 )}
               </tbody>
             </table>
+            </div>
 
             {totals && (
               <div className="totals-bar">

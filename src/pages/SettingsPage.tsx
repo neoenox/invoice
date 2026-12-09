@@ -95,7 +95,7 @@ export function SettingsPage() {
           <h1>設定</h1>
           <p className="muted">発行元の情報は請求書の右上に、振込先と備考は下部にそのまま印刷されます。</p>
         </div>
-        <button className="btn btn-primary" onClick={save}>
+        <button type="button" className="btn btn-primary" onClick={save}>
           保存
         </button>
       </header>
@@ -114,7 +114,7 @@ export function SettingsPage() {
               onChange={(event) => patch('company_name', event.target.value)}
             />
           </label>
-          <label className="field" style={{ width: 200 }}>
+          <label className="field field-fixed">
             <span>登録番号（インボイス）</span>
             <input
               className="input"
@@ -155,6 +155,7 @@ export function SettingsPage() {
               />
               {logoSrc && (
                 <button
+                  type="button"
                   className="btn btn-small"
                   onClick={() => {
                     setLogoData(null);
@@ -177,6 +178,7 @@ export function SettingsPage() {
               />
               {hankoSrc && (
                 <button
+                  type="button"
                   className="btn btn-small"
                   onClick={() => {
                     setHankoData(null);

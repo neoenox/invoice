@@ -87,7 +87,7 @@ export function ItemsPage() {
           <h1>品目</h1>
           <p className="muted">請求書の明細で品目名を選ぶと、単価・単位・税率が入ります。</p>
         </div>
-        <button className="btn" onClick={startNew}>
+        <button type="button" className="btn" onClick={startNew}>
           ＋ 新規
         </button>
       </header>
@@ -104,6 +104,7 @@ export function ItemsPage() {
               アーカイブも表示
             </label>
           </div>
+          <div className="table-scroll">
           <table className="table compact">
             <thead>
               <tr>
@@ -124,10 +125,10 @@ export function ItemsPage() {
                   <td>{item.tax_rate === 0 ? '非課税' : `${item.tax_rate}%`}</td>
                   <td>{item.is_archived ? 'アーカイブ' : '有効'}</td>
                   <td className="actions">
-                    <button className="btn btn-small" onClick={() => startEdit(item)}>
+                    <button type="button" className="btn btn-small" onClick={() => startEdit(item)}>
                       編集
                     </button>
-                    <button className="btn btn-small" onClick={() => toggleArchive(item)}>
+                    <button type="button" className="btn btn-small" onClick={() => toggleArchive(item)}>
                       {item.is_archived ? '復帰' : 'アーカイブ'}
                     </button>
                   </td>
@@ -142,6 +143,7 @@ export function ItemsPage() {
               )}
             </tbody>
           </table>
+          </div>
         </div>
 
         <div className="pane form-pane">
@@ -182,7 +184,7 @@ export function ItemsPage() {
             </label>
           </div>
           <div className="form-actions">
-            <button className="btn btn-primary" onClick={submit} disabled={!form.name.trim()}>
+            <button type="button" className="btn btn-primary" onClick={submit} disabled={!form.name.trim()}>
               {editingId === null ? '追加' : '保存'}
             </button>
           </div>
