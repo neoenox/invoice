@@ -11,6 +11,11 @@ import type {
   Settings,
 } from '../shared/types';
 
+/**
+ * データはユーザー（owner）ごとに独立している。
+ * すべての関数が owner = users.id を取り、他人の行には触れない。
+ */
+
 interface InvoiceRow {
   id: number;
   number: string;
@@ -47,37 +52,40 @@ function rows<T>(result: { results?: unknown }): T[] {
   return (result.results ?? []) as T[];
 }
 
-export async function getSettings(db: D1Database): Promise<Settings> {
-  const row = await db.prepare('SELECT * FROM settings WHERE id = 1').first<Settings>();
-  const found = row ?? ({
-    company_name: '',
-    address: '',
-    tel: '',
-    email: '',
-    registration_no: '',
-    bank_info: '',
-    default_note: '',
-    logo_file: null,
-    hanko_file: null,
-  } as Settings);
+const EMPTY_SETTINGS: Settings = {
+  company_name: '',
+  address: '',
+  tel: '',
+  email: '',
+  registration_no: '',
+  bank_info: '',
+  default_note: '',
+  logo_file: null,
+  hanko_file: null,
+};
+
+export async function getSettings(db: D1Database, owner: number): Promise<Settings> {
+  const row = await db.prepare('SELECT * FROM user_settings WHERE user_id = ?').bind(owner).first<Settings>();
+  if (!row) return { ...EMPTY_SETTINGS };
   return {
-    company_name: found.company_name,
-    address: found.address,
-    tel: found.tel,
-    email: found.email,
-    registration_no: found.registration_no,
-    bank_info: found.bank_info,
-    default_note: found.default_note,
-    logo_file: found.logo_file ?? null,
-    hanko_file: found.hanko_file ?? null,
+    company_name: row.company_name,
+    address: row.address,
+    tel: row.tel,
+    email: row.email,
+    registration_no: row.registration_no,
+    bank_info: row.bank_info,
+    default_note: row.default_note,
+    logo_file: row.logo_file ?? null,
+    hanko_file: row.hanko_file ?? null,
   };
 }
 
-export async function updateSettings(db: D1Database, patch: Partial<Settings>): Promise<Settings> {
-  // 動的に SET 句を組み立てないため、未指定は COALESCE で現在値を保つ。
+export async function updateSettings(db: D1Database, owner: number, patch: Partial<Settings>): Promise<Settings> {
+  await db.prepare('INSERT OR IGNORE INTO user_settings (user_id) VALUES (?)').bind(owner).run();
+  // 未指定の項目は COALESCE で現在値を保つ（動的に SET 句を組み立てない）。
   await db
     .prepare(
-      `UPDATE settings SET
+      `UPDATE user_settings SET
          company_name = COALESCE(?, company_name),
          address = COALESCE(?, address),
          tel = COALESCE(?, tel),
@@ -85,7 +93,7 @@ export async function updateSettings(db: D1Database, patch: Partial<Settings>): 
          registration_no = COALESCE(?, registration_no),
          bank_info = COALESCE(?, bank_info),
          default_note = COALESCE(?, default_note)
-       WHERE id = 1`,
+       WHERE user_id = ?`,
     )
     .bind(
       patch.company_name ?? null,
@@ -95,34 +103,36 @@ export async function updateSettings(db: D1Database, patch: Partial<Settings>): 
       patch.registration_no ?? null,
       patch.bank_info ?? null,
       patch.default_note ?? null,
+      owner,
     )
     .run();
 
-  // 画像は NULL（削除）を書きたいので COALESCE を使わず、指定時だけ直接更新する。
+  // 画像は NULL（削除）を書きたいので、指定時だけ直接更新する。
   if (patch.logo_file !== undefined) {
-    await db.prepare('UPDATE settings SET logo_file = ? WHERE id = 1').bind(patch.logo_file).run();
+    await db.prepare('UPDATE user_settings SET logo_file = ? WHERE user_id = ?').bind(patch.logo_file, owner).run();
   }
   if (patch.hanko_file !== undefined) {
-    await db.prepare('UPDATE settings SET hanko_file = ? WHERE id = 1').bind(patch.hanko_file).run();
+    await db.prepare('UPDATE user_settings SET hanko_file = ? WHERE user_id = ?').bind(patch.hanko_file, owner).run();
   }
 
-  return getSettings(db);
+  return getSettings(db, owner);
 }
 
-export async function listCustomers(db: D1Database, includeArchived: boolean): Promise<Customer[]> {
+export async function listCustomers(db: D1Database, owner: number, includeArchived: boolean): Promise<Customer[]> {
   const sql = includeArchived
-    ? 'SELECT * FROM customers ORDER BY name'
-    : 'SELECT * FROM customers WHERE is_archived = 0 ORDER BY name';
-  return rows<Customer>(await db.prepare(sql).all());
+    ? 'SELECT * FROM customers WHERE owner_id = ? ORDER BY name'
+    : 'SELECT * FROM customers WHERE owner_id = ? AND is_archived = 0 ORDER BY name';
+  return rows<Customer>(await db.prepare(sql).bind(owner).all());
 }
 
-export async function createCustomer(db: D1Database, input: CustomerSnapshot): Promise<Customer> {
+export async function createCustomer(db: D1Database, owner: number, input: CustomerSnapshot): Promise<Customer> {
   const result = await db
     .prepare(
-      `INSERT INTO customers (name, department, honorific, postal_code, address, email, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO customers (owner_id, name, department, honorific, postal_code, address, email, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .bind(
+      owner,
       input.name,
       input.department,
       input.honorific,
@@ -133,13 +143,14 @@ export async function createCustomer(db: D1Database, input: CustomerSnapshot): P
     )
     .run();
   return (await db
-    .prepare('SELECT * FROM customers WHERE id = ?')
-    .bind(result.meta.last_row_id)
+    .prepare('SELECT * FROM customers WHERE id = ? AND owner_id = ?')
+    .bind(result.meta.last_row_id, owner)
     .first<Customer>())!;
 }
 
 export async function updateCustomer(
   db: D1Database,
+  owner: number,
   id: number,
   patch: Partial<Customer>,
 ): Promise<Customer | null> {
@@ -153,7 +164,7 @@ export async function updateCustomer(
          address = COALESCE(?, address),
          email = COALESCE(?, email),
          is_archived = COALESCE(?, is_archived)
-       WHERE id = ?`,
+       WHERE id = ? AND owner_id = ?`,
     )
     .bind(
       patch.name ?? null,
@@ -164,33 +175,47 @@ export async function updateCustomer(
       patch.email ?? null,
       patch.is_archived ?? null,
       id,
+      owner,
     )
     .run();
-  return (await db.prepare('SELECT * FROM customers WHERE id = ?').bind(id).first<Customer>()) ?? null;
+  return (
+    (await db
+      .prepare('SELECT * FROM customers WHERE id = ? AND owner_id = ?')
+      .bind(id, owner)
+      .first<Customer>()) ?? null
+  );
 }
 
-export async function listItems(db: D1Database, includeArchived: boolean): Promise<Item[]> {
+export async function listItems(db: D1Database, owner: number, includeArchived: boolean): Promise<Item[]> {
   const sql = includeArchived
-    ? 'SELECT * FROM items ORDER BY is_archived, name'
-    : 'SELECT * FROM items WHERE is_archived = 0 ORDER BY name';
-  return rows<Item>(await db.prepare(sql).all());
+    ? 'SELECT * FROM items WHERE owner_id = ? ORDER BY is_archived, name'
+    : 'SELECT * FROM items WHERE owner_id = ? AND is_archived = 0 ORDER BY name';
+  return rows<Item>(await db.prepare(sql).bind(owner).all());
 }
 
 export async function createItem(
   db: D1Database,
+  owner: number,
   input: Omit<Item, 'id' | 'is_archived' | 'created_at'>,
 ): Promise<Item> {
   const result = await db
-    .prepare('INSERT INTO items (name, unit, unit_price, tax_rate, created_at) VALUES (?, ?, ?, ?, ?)')
-    .bind(input.name, input.unit, input.unit_price, input.tax_rate, new Date().toISOString())
+    .prepare(
+      'INSERT INTO items (owner_id, name, unit, unit_price, tax_rate, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+    )
+    .bind(owner, input.name, input.unit, input.unit_price, input.tax_rate, new Date().toISOString())
     .run();
   return (await db
-    .prepare('SELECT * FROM items WHERE id = ?')
-    .bind(result.meta.last_row_id)
+    .prepare('SELECT * FROM items WHERE id = ? AND owner_id = ?')
+    .bind(result.meta.last_row_id, owner)
     .first<Item>())!;
 }
 
-export async function updateItem(db: D1Database, id: number, patch: Partial<Item>): Promise<Item | null> {
+export async function updateItem(
+  db: D1Database,
+  owner: number,
+  id: number,
+  patch: Partial<Item>,
+): Promise<Item | null> {
   await db
     .prepare(
       `UPDATE items SET
@@ -199,7 +224,7 @@ export async function updateItem(db: D1Database, id: number, patch: Partial<Item
          unit_price = COALESCE(?, unit_price),
          tax_rate = COALESCE(?, tax_rate),
          is_archived = COALESCE(?, is_archived)
-       WHERE id = ?`,
+       WHERE id = ? AND owner_id = ?`,
     )
     .bind(
       patch.name ?? null,
@@ -208,9 +233,12 @@ export async function updateItem(db: D1Database, id: number, patch: Partial<Item
       patch.tax_rate ?? null,
       patch.is_archived ?? null,
       id,
+      owner,
     )
     .run();
-  return (await db.prepare('SELECT * FROM items WHERE id = ?').bind(id).first<Item>()) ?? null;
+  return (
+    (await db.prepare('SELECT * FROM items WHERE id = ? AND owner_id = ?').bind(id, owner).first<Item>()) ?? null
+  );
 }
 
 function toLine(row: LineRow): InvoiceLine {
@@ -241,8 +269,11 @@ function toInvoice(row: InvoiceRow, lines: InvoiceLine[]): Invoice {
   };
 }
 
-export async function getInvoice(db: D1Database, id: number): Promise<Invoice | null> {
-  const row = await db.prepare('SELECT * FROM invoices WHERE id = ?').bind(id).first<InvoiceRow>();
+export async function getInvoice(db: D1Database, owner: number, id: number): Promise<Invoice | null> {
+  const row = await db
+    .prepare('SELECT * FROM invoices WHERE id = ? AND owner_id = ?')
+    .bind(id, owner)
+    .first<InvoiceRow>();
   if (!row) return null;
   const lines = rows<LineRow>(
     await db.prepare('SELECT * FROM invoice_lines WHERE invoice_id = ? ORDER BY position, id').bind(id).all(),
@@ -250,8 +281,10 @@ export async function getInvoice(db: D1Database, id: number): Promise<Invoice | 
   return toInvoice(row, lines.map(toLine));
 }
 
-async function existingNumbers(db: D1Database): Promise<string[]> {
-  return rows<{ number: string }>(await db.prepare('SELECT number FROM invoices').all()).map((row) => row.number);
+async function existingNumbers(db: D1Database, owner: number): Promise<string[]> {
+  return rows<{ number: string }>(
+    await db.prepare('SELECT number FROM invoices WHERE owner_id = ?').bind(owner).all(),
+  ).map((row) => row.number);
 }
 
 function insertLines(db: D1Database, invoiceId: number, lines: InvoiceLine[]) {
@@ -273,9 +306,10 @@ function insertLines(db: D1Database, invoiceId: number, lines: InvoiceLine[]) {
   );
 }
 
-/** 監査ログ1行分のINSERT。請求書を削除しても履歴は残す。actor は操作したユーザーのメール。 */
+/** 監査ログ1行分のINSERT。請求書を削除しても履歴は残す。 */
 function auditStatement(
   db: D1Database,
+  owner: number,
   invoiceId: number,
   action: string,
   before: unknown,
@@ -283,8 +317,11 @@ function auditStatement(
   actor?: string | null,
 ) {
   return db
-    .prepare('INSERT INTO audit_log (invoice_id, action, before_json, after_json, at, actor) VALUES (?, ?, ?, ?, ?, ?)')
+    .prepare(
+      'INSERT INTO audit_log (owner_id, invoice_id, action, before_json, after_json, at, actor) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    )
     .bind(
+      owner,
       invoiceId,
       action,
       before === undefined ? null : JSON.stringify(before),
@@ -295,37 +332,45 @@ function auditStatement(
 }
 
 /** 下書きを1件作る。番号は作成時に採番し、支払期限は翌月末を初期値にする。 */
-export async function createInvoice(db: D1Database, issueDate = todayISO()): Promise<Invoice> {
-  const number = nextInvoiceNumber(await existingNumbers(db), issueDate);
-  const settings = await db.prepare('SELECT default_note FROM settings WHERE id = 1').first<{
-    default_note: string;
-  }>();
+export async function createInvoice(db: D1Database, owner: number, issueDate = todayISO()): Promise<Invoice> {
+  const number = nextInvoiceNumber(await existingNumbers(db, owner), issueDate);
+  const settings = await getSettings(db, owner);
   const now = new Date().toISOString();
   const result = await db
     .prepare(
-      `INSERT INTO invoices (number, issue_date, due_date, status, customer_json, note, created_at, updated_at)
-       VALUES (?, ?, ?, 'draft', ?, ?, ?, ?)`,
+      `INSERT INTO invoices (owner_id, number, issue_date, due_date, status, customer_json, note, created_at, updated_at)
+       VALUES (?, ?, ?, ?, 'draft', ?, ?, ?, ?)`,
     )
-    .bind(number, issueDate, monthEnd(issueDate, 1), JSON.stringify(EMPTY_CUSTOMER), settings?.default_note ?? '', now, now)
+    .bind(
+      owner,
+      number,
+      issueDate,
+      monthEnd(issueDate, 1),
+      JSON.stringify(EMPTY_CUSTOMER),
+      settings.default_note,
+      now,
+      now,
+    )
     .run();
   const id = Number(result.meta.last_row_id);
-  return (await getInvoice(db, id))!;
+  return (await getInvoice(db, owner, id))!;
 }
 
 /** 請求書を保存する。明細の入れ替えと監査ログを1トランザクション（D1 batch）で行う。 */
 export async function saveInvoice(
   db: D1Database,
+  owner: number,
   id: number,
   input: InvoiceInput,
   actor?: string | null,
 ): Promise<Invoice> {
-  const before = await getInvoice(db, id);
+  const before = await getInvoice(db, owner, id);
   const now = new Date().toISOString();
   await db.batch([
     db
       .prepare(
         `UPDATE invoices SET number = ?, issue_date = ?, due_date = ?, status = ?, customer_json = ?, note = ?, updated_at = ?
-         WHERE id = ?`,
+         WHERE id = ? AND owner_id = ?`,
       )
       .bind(
         input.number,
@@ -336,30 +381,32 @@ export async function saveInvoice(
         input.note,
         now,
         id,
+        owner,
       ),
     db.prepare('DELETE FROM invoice_lines WHERE invoice_id = ?').bind(id),
     ...insertLines(db, id, input.lines),
-    auditStatement(db, id, 'update', before, input, actor),
+    auditStatement(db, owner, id, 'update', before, input, actor),
   ]);
-  return (await getInvoice(db, id))!;
+  return (await getInvoice(db, owner, id))!;
 }
 
 export async function duplicateInvoice(
   db: D1Database,
+  owner: number,
   id: number,
   actor?: string | null,
 ): Promise<Invoice | null> {
-  const source = await getInvoice(db, id);
+  const source = await getInvoice(db, owner, id);
   if (!source) return null;
   const issueDate = todayISO();
-  const number = nextInvoiceNumber(await existingNumbers(db), issueDate);
+  const number = nextInvoiceNumber(await existingNumbers(db, owner), issueDate);
   const now = new Date().toISOString();
   const result = await db
     .prepare(
-      `INSERT INTO invoices (number, issue_date, due_date, status, customer_json, note, created_at, updated_at)
-       VALUES (?, ?, ?, 'draft', ?, ?, ?, ?)`,
+      `INSERT INTO invoices (owner_id, number, issue_date, due_date, status, customer_json, note, created_at, updated_at)
+       VALUES (?, ?, ?, ?, 'draft', ?, ?, ?, ?)`,
     )
-    .bind(number, issueDate, monthEnd(issueDate, 1), JSON.stringify(source.customer), source.note, now, now)
+    .bind(owner, number, issueDate, monthEnd(issueDate, 1), JSON.stringify(source.customer), source.note, now, now)
     .run();
   const newId = Number(result.meta.last_row_id);
   const copy = {
@@ -371,32 +418,38 @@ export async function duplicateInvoice(
   };
   const statements = insertLines(db, newId, source.lines);
   if (statements.length) await db.batch(statements);
-  await auditStatement(db, newId, 'duplicate', { from: id }, copy, actor).run();
-  return getInvoice(db, newId);
+  await auditStatement(db, owner, newId, 'duplicate', { from: id }, copy, actor).run();
+  return getInvoice(db, owner, newId);
 }
 
-export async function deleteInvoice(db: D1Database, id: number, actor?: string | null): Promise<boolean> {
-  const before = await getInvoice(db, id);
+export async function deleteInvoice(
+  db: D1Database,
+  owner: number,
+  id: number,
+  actor?: string | null,
+): Promise<boolean> {
+  const before = await getInvoice(db, owner, id);
   if (!before) return false;
   // 履歴を先に残してから削除する（明細は ON DELETE CASCADE で消える）。
   await db.batch([
-    auditStatement(db, id, 'delete', before, undefined, actor),
-    db.prepare('DELETE FROM invoices WHERE id = ?').bind(id),
+    auditStatement(db, owner, id, 'delete', before, undefined, actor),
+    db.prepare('DELETE FROM invoices WHERE id = ? AND owner_id = ?').bind(id, owner),
   ]);
   return true;
 }
 
 export async function setInvoiceStatus(
   db: D1Database,
+  owner: number,
   id: number,
   status: string,
   actor?: string | null,
 ): Promise<void> {
   await db.batch([
     db
-      .prepare('UPDATE invoices SET status = ?, updated_at = ? WHERE id = ?')
-      .bind(status, new Date().toISOString(), id),
-    auditStatement(db, id, `status:${status}`, undefined, { status }, actor),
+      .prepare('UPDATE invoices SET status = ?, updated_at = ? WHERE id = ? AND owner_id = ?')
+      .bind(status, new Date().toISOString(), id, owner),
+    auditStatement(db, owner, id, `status:${status}`, undefined, { status }, actor),
   ]);
 }
 
@@ -424,9 +477,14 @@ function escapeLike(text: string): string {
  * 一覧を返す。明細は JOIN で1クエリにまとめる（D1 は1クエリのバインド上限が100件のため、
  * id を IN (...) に並べる方式は使わない）。
  */
-export async function listInvoices(db: D1Database, query: string, status: string): Promise<InvoiceSummary[]> {
-  const where: string[] = [];
-  const params: string[] = [];
+export async function listInvoices(
+  db: D1Database,
+  owner: number,
+  query: string,
+  status: string,
+): Promise<InvoiceSummary[]> {
+  const where: string[] = ['i.owner_id = ?'];
+  const params: (string | number)[] = [owner];
   if (query) {
     const pattern = `%${escapeLike(query)}%`;
     where.push("(i.number LIKE ? ESCAPE '\\' OR i.customer_json LIKE ? ESCAPE '\\')");
@@ -442,7 +500,7 @@ export async function listInvoices(db: D1Database, query: string, status: string
                       l.unit_price, l.tax_rate
                FROM invoices i
                LEFT JOIN invoice_lines l ON l.invoice_id = i.id
-               ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
+               WHERE ${where.join(' AND ')}
                ORDER BY i.issue_date DESC, i.id DESC, l.position, l.id`;
 
   const joined = rows<SummaryRow>(await db.prepare(sql).bind(...params).all());

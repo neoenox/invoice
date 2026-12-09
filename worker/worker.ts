@@ -163,8 +163,8 @@ function parseImageDataUrl(dataUrl: string): ParsedImage {
   return { ext: isPng ? 'png' : 'jpg', bytes };
 }
 
-function imageKey(name: string): string {
-  return `image/${name}`;
+function imageKey(owner: number, name: string): string {
+  return `image/${owner}/${name}`;
 }
 
 function contentTypeOf(name: string): string {
@@ -180,8 +180,8 @@ function base64Of(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-async function imageDataUrl(env: Env, name: string): Promise<string | null> {
-  const bytes = (await env.ASSETS_KV.get(imageKey(name), 'arrayBuffer')) as ArrayBuffer | null;
+async function imageDataUrl(env: Env, owner: number, name: string): Promise<string | null> {
+  const bytes = (await env.ASSETS_KV.get(imageKey(owner, name), 'arrayBuffer')) as ArrayBuffer | null;
   if (!bytes) return null;
   return `data:${contentTypeOf(name)};base64,${base64Of(new Uint8Array(bytes))}`;
 }
@@ -202,7 +202,11 @@ app.use('/api/*', async (c, next) => {
   await next();
 });
 
-app.get('/api/settings', async (c) => c.json(await repo.getSettings(c.env.DB)));
+app.get('/api/settings', async (c) => {
+  const owner = await accountUserId(c);
+  if (!owner) return c.json({ error: 'ログインが必要です' }, 401);
+  return c.json(await repo.getSettings(c.env.DB, owner));
+});
 
 // ---- 認証（未ログインでも通す） ----
 
@@ -384,33 +388,34 @@ app.put('/api/settings', async (c) => {
     default_note: str(body.default_note, 2000),
   };
 
-  const current = await repo.getSettings(c.env.DB);
+  const owner = (await accountUserId(c))!;
+  const current = await repo.getSettings(c.env.DB, owner);
   for (const kind of ['logo', 'hanko'] as const) {
     const key = `${kind}_file` as const;
     const value = body[`${kind}_data_url`];
     if (typeof value === 'string' && value.startsWith('data:')) {
       const image = parseImageDataUrl(value);
       const name = `${kind}.${image.ext}`;
-      await c.env.ASSETS_KV.put(imageKey(name), image.bytes);
-      if (current[key] && current[key] !== name) await c.env.ASSETS_KV.delete(imageKey(current[key]));
+      await c.env.ASSETS_KV.put(imageKey(owner, name), image.bytes);
+      if (current[key] && current[key] !== name) await c.env.ASSETS_KV.delete(imageKey(owner, current[key]));
       patch[key] = name;
     } else if (value === null) {
-      if (current[key]) await c.env.ASSETS_KV.delete(imageKey(current[key]));
+      if (current[key]) await c.env.ASSETS_KV.delete(imageKey(owner, current[key]));
       patch[key] = null;
     }
   }
 
-  return c.json(await repo.updateSettings(c.env.DB, patch));
+  return c.json(await repo.updateSettings(c.env.DB, owner, patch));
 });
 
 app.get('/api/customers', async (c) =>
-  c.json(await repo.listCustomers(c.env.DB, c.req.query('include_archived') === '1')),
+  c.json(await repo.listCustomers(c.env.DB, (await accountUserId(c))!, c.req.query('include_archived') === '1')),
 );
 
 app.post('/api/customers', async (c) => {
   const customer = normalizeCustomer(await readJson(c));
   if (!customer.name) throw new HttpError(400, '顧客名を入力してください');
-  return c.json(await repo.createCustomer(c.env.DB, customer), 201);
+  return c.json(await repo.createCustomer(c.env.DB, (await accountUserId(c))!, customer), 201);
 });
 
 app.put('/api/customers/:id', async (c) => {
@@ -421,12 +426,14 @@ app.put('/api/customers/:id', async (c) => {
   }
   if (body.is_archived !== undefined) patch.is_archived = int(body.is_archived) ? 1 : 0;
   if (patch.name === '') throw new HttpError(400, '顧客名を入力してください');
-  const updated = await repo.updateCustomer(c.env.DB, int(c.req.param('id')), patch);
+  const updated = await repo.updateCustomer(c.env.DB, (await accountUserId(c))!, int(c.req.param('id')), patch);
   if (!updated) return c.json({ error: '顧客が見つかりません' }, 404);
   return c.json(updated);
 });
 
-app.get('/api/items', async (c) => c.json(await repo.listItems(c.env.DB, c.req.query('include_archived') === '1')));
+app.get('/api/items', async (c) =>
+  c.json(await repo.listItems(c.env.DB, (await accountUserId(c))!, c.req.query('include_archived') === '1')),
+);
 
 app.post('/api/items', async (c) => {
   const body = await readJson(c);
@@ -434,7 +441,7 @@ app.post('/api/items', async (c) => {
   if (!name) throw new HttpError(400, '品目名を入力してください');
   const taxRate = int(body.tax_rate, 10);
   return c.json(
-    await repo.createItem(c.env.DB, {
+    await repo.createItem(c.env.DB, (await accountUserId(c))!, {
       name,
       unit: str(body.unit, 20),
       unit_price: Math.min(MAX_UNIT_PRICE, Math.max(0, int(body.unit_price, 0))),
@@ -456,21 +463,30 @@ app.put('/api/items/:id', async (c) => {
   }
   if (body.is_archived !== undefined) patch.is_archived = int(body.is_archived) ? 1 : 0;
   if (patch.name === '') throw new HttpError(400, '品目名を入力してください');
-  const updated = await repo.updateItem(c.env.DB, int(c.req.param('id')), patch);
+  const updated = await repo.updateItem(c.env.DB, (await accountUserId(c))!, int(c.req.param('id')), patch);
   if (!updated) return c.json({ error: '品目が見つかりません' }, 404);
   return c.json(updated);
 });
 
 app.get('/api/invoices', async (c) =>
-  c.json(await repo.listInvoices(c.env.DB, str(c.req.query('q'), 100), str(c.req.query('status'), 10))),
+  c.json(
+    await repo.listInvoices(
+      c.env.DB,
+      (await accountUserId(c))!,
+      str(c.req.query('q'), 100),
+      str(c.req.query('status'), 10),
+    ),
+  ),
 );
 
-app.post('/api/invoices', async (c) => c.json(await repo.createInvoice(c.env.DB), 201));
+app.post('/api/invoices', async (c) =>
+  c.json(await repo.createInvoice(c.env.DB, (await accountUserId(c))!), 201),
+);
 
 app.post('/api/invoices/preview', async (c) => {
   const draft = normalizeInvoice(await readJson(c));
   if (!draft.number) draft.number = '（未採番）';
-  const settings = await repo.getSettings(c.env.DB);
+  const settings = await repo.getSettings(c.env.DB, (await accountUserId(c))!);
   const base = fontBase(c.env);
   return c.json({
     html: renderInvoiceHtml(draft, settings, { fontHref: base ? `${base}/noto.css` : undefined }),
@@ -478,18 +494,19 @@ app.post('/api/invoices/preview', async (c) => {
 });
 
 app.get('/api/invoices/:id', async (c) => {
-  const invoice = await repo.getInvoice(c.env.DB, int(c.req.param('id')));
+  const invoice = await repo.getInvoice(c.env.DB, (await accountUserId(c))!, int(c.req.param('id')));
   if (!invoice) return c.json({ error: '請求書が見つかりません' }, 404);
   return c.json(invoice);
 });
 
 app.put('/api/invoices/:id', async (c) => {
   const id = int(c.req.param('id'));
-  if (!(await repo.getInvoice(c.env.DB, id))) return c.json({ error: '請求書が見つかりません' }, 404);
+  const owner = (await accountUserId(c))!;
+  if (!(await repo.getInvoice(c.env.DB, owner, id))) return c.json({ error: '請求書が見つかりません' }, 404);
   const input = normalizeInvoice(await readJson(c));
   if (!input.number) throw new HttpError(400, '請求書番号を入力してください');
   try {
-    return c.json(await repo.saveInvoice(c.env.DB, id, input, await actorEmail(c)));
+    return c.json(await repo.saveInvoice(c.env.DB, owner, id, input, await actorEmail(c)));
   } catch (error) {
     if (String(error).includes('UNIQUE')) {
       return c.json({ error: `請求書番号 ${input.number} は既に使われています` }, 409);
@@ -499,13 +516,13 @@ app.put('/api/invoices/:id', async (c) => {
 });
 
 app.post('/api/invoices/:id/duplicate', async (c) => {
-  const copy = await repo.duplicateInvoice(c.env.DB, int(c.req.param('id')), await actorEmail(c));
+  const copy = await repo.duplicateInvoice(c.env.DB, (await accountUserId(c))!, int(c.req.param('id')), await actorEmail(c));
   if (!copy) return c.json({ error: '請求書が見つかりません' }, 404);
   return c.json(copy, 201);
 });
 
 app.delete('/api/invoices/:id', async (c) => {
-  if (!(await repo.deleteInvoice(c.env.DB, int(c.req.param('id')), await actorEmail(c)))) {
+  if (!(await repo.deleteInvoice(c.env.DB, (await accountUserId(c))!, int(c.req.param('id')), await actorEmail(c)))) {
     return c.json({ error: '請求書が見つかりません' }, 404);
   }
   return c.body(null, 204);
@@ -513,15 +530,16 @@ app.delete('/api/invoices/:id', async (c) => {
 
 app.post('/api/invoices/:id/pdf', async (c) => {
   const id = int(c.req.param('id'));
-  const invoice = await repo.getInvoice(c.env.DB, id);
+  const owner = (await accountUserId(c))!;
+  const invoice = await repo.getInvoice(c.env.DB, owner, id);
   if (!invoice) return c.json({ error: '請求書が見つかりません' }, 404);
   if (!invoice.customer.name.trim()) return c.json({ error: '宛名を入力してください' }, 400);
   if (!invoice.lines.length) return c.json({ error: '明細を1行以上入力してください' }, 400);
 
-  const settings = await repo.getSettings(c.env.DB);
+  const settings = await repo.getSettings(c.env.DB, owner);
   const [logoUrl, hankoUrl] = await Promise.all([
-    settings.logo_file ? imageDataUrl(c.env, settings.logo_file) : Promise.resolve(null),
-    settings.hanko_file ? imageDataUrl(c.env, settings.hanko_file) : Promise.resolve(null),
+    settings.logo_file ? imageDataUrl(c.env, owner, settings.logo_file) : Promise.resolve(null),
+    settings.hanko_file ? imageDataUrl(c.env, owner, settings.hanko_file) : Promise.resolve(null),
   ]);
   const base = fontBase(c.env);
 
@@ -533,7 +551,7 @@ app.post('/api/invoices/:id/pdf', async (c) => {
   });
   const pdf = await renderPdf(html, c.env);
 
-  if (invoice.status !== 'issued') await repo.setInvoiceStatus(c.env.DB, id, 'issued', await actorEmail(c));
+  if (invoice.status !== 'issued') await repo.setInvoiceStatus(c.env.DB, owner, id, 'issued', await actorEmail(c));
 
   const fileName = safeFileName(`請求書_${invoice.number}_${invoice.customer.name}.pdf`);
   return new Response(pdf, {
@@ -549,7 +567,9 @@ app.post('/api/invoices/:id/pdf', async (c) => {
 app.get('/assets/:name', async (c) => {
   const name = c.req.param('name');
   if (!/^(logo|hanko)\.(png|jpg)$/.test(name)) return c.env.ASSETS.fetch(c.req.raw);
-  const bytes = (await c.env.ASSETS_KV.get(imageKey(name), 'arrayBuffer')) as ArrayBuffer | null;
+  const owner = await accountUserId(c);
+  if (!owner) return c.json({ error: 'ログインが必要です' }, 401);
+  const bytes = (await c.env.ASSETS_KV.get(imageKey(owner, name), 'arrayBuffer')) as ArrayBuffer | null;
   if (!bytes) return c.env.ASSETS.fetch(c.req.raw);
   return new Response(bytes, {
     headers: { 'Content-Type': contentTypeOf(name), 'Cache-Control': 'private, max-age=300' },
