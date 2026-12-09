@@ -27,11 +27,10 @@ import {
   clearFailures,
   createFirstAdmin,
   createUser,
-  deleteUser,
-  findUser,
-  listUsers,
+  findUser,  listUsers,
   normalizeEmail,
   passwordProblem,
+  purgeUser,
   recordFailure,
   safeEqual,
   tooManyAttempts,
@@ -390,19 +389,29 @@ app.delete('/api/users/:id', async (c) => {
   if (targetUser?.role === 'admin' && users.filter((user) => user.role === 'admin').length <= 1) {
     return c.json({ error: '最後の管理者は削除できません' }, 400);
   }
-  if (!(await deleteUser(c.env.DB, target))) {
-    return c.json({ error: '最後の1人は削除できません' }, 400);
+  if (!targetUser) return c.json({ error: 'ユーザーが見つかりません' }, 404);
+  if (targetUser.role === 'admin' && users.filter((user) => user.role === 'admin').length <= 1) {
+    return c.json({ error: '最後の管理者は削除できません' }, 400);
   }
+  // 方針（issue #9）: ユーザーとそのデータを完全削除し、監査ログだけを残す。
+  const purged = await purgeUser(c.env.DB, c.env.ASSETS_KV, target, targetUser.email);
+  if (!purged) return c.json({ error: '最後の1人は削除できません' }, 400);
   await repo.recordAudit(
     c.env.DB,
     admin.id,
     { entity: 'user', entityId: target },
     'delete',
-    { email: targetUser?.email ?? null, role: targetUser?.role ?? null },
-    undefined,
+    { email: targetUser.email, role: targetUser.role },
+    {
+      invoices: purged.invoices,
+      invoiceLines: purged.invoiceLines,
+      customers: purged.customers,
+      items: purged.items,
+      assetsFailed: purged.assetsFailed,
+    },
     admin.email,
   );
-  return c.json({ ok: true, users: await listUsers(c.env.DB) });
+  return c.json({ ok: true, users: await listUsers(c.env.DB), purge: purged });
 });
 
 /** 監査ログの閲覧（管理者のみ）。検索と CSV 出力（issue #21）。 */

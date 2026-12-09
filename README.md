@@ -148,7 +148,7 @@ npx wrangler tail       # 本番ログ
 | `POST /api/auth/logout` | サインアウト（Cookie削除） |
 | `GET /api/users` | ログインできる人の一覧（`{ me, isAdmin, users }`）。管理者は全件、一般ユーザーは自分だけ |
 | `POST /api/users` | ユーザー追加（ログイン中のみ・メール＋初期パスワード） |
-| `DELETE /api/users/:id` | ユーザー削除（自分自身と最後の1人は不可） |
+| `DELETE /api/users/:id` | ユーザー削除（自分自身と最後の1人は不可。データも完全削除） |
 
 初回アクセス時は `https://<ホスト>/?token=<SETUP_TOKEN>` を開く。メールアドレスとパスワード（12文字以上）を登録すると、以降はサインイン画面から入る。ログイン状態は1端末30日間続く。
 
@@ -199,6 +199,22 @@ DELETE FROM users WHERE id = <旧id>;
 ```bash
 npm run password:reset -- --orphans --print-sql
 ```
+
+## ユーザーの削除（完全削除）
+
+管理者が **アカウント → ユーザー** から削除すると、そのユーザーのデータは**完全に削除**される（issue #9）。
+
+| 対象 | 扱い |
+|---|---|
+| `users` / `user_settings` | 行ごと削除 |
+| `invoices` / `invoice_lines` | 発行済みも含めて行ごと削除（KV の保存 PDF も削除） |
+| `customers` / `items` | 行ごと削除 |
+| KV `image/<id>/*`、`issued/<id>/*`、ログイン失敗カウンタ | 削除 |
+
+- **監査ログ（`audit_log`）は残す**。誰がいつ誰を削除したかと、消した件数（請求書・明細・顧客・品目）を記録する。証憑の履歴を保つため、削除操作そのものは消さない。
+- 自分自身・最後の1人・最後の管理者は削除できない。
+- KV の削除に失敗したキーは応答の `purge.assetsFailed` と監査ログに残る。D1 は消えているので、キー名を見て `npx wrangler kv key delete --namespace-id <id> <key>` で掃除する。
+- 完全削除なので**元に戻せない**。残したい場合は削除せず、別ユーザーへ `owner_id` を付け替える（上の SQL）。
 
 ## Cloudflare Access に切り替える（任意）
 
