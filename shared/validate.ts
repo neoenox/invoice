@@ -1,0 +1,159 @@
+import { monthEnd, todayISO } from './calc';
+import { HONORIFICS, type CustomerSnapshot, type InvoiceInput, type InvoiceLine } from './types';
+
+/**
+ * 入力の検証と正規化。Worker（`worker/worker.ts`）とローカルサーバー（`server/app.ts`）で
+ * 同じルールを使うため、ここに集約する（issue #22: POST と PUT の不整合をなくす）。
+ */
+
+/** 入力の不正。`status` は HTTP のステータスで、呼び出し側がそのまま返す。 */
+export class HttpError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'HttpError';
+  }
+}
+
+export const TAX_RATES = [10, 8, 0];
+export const MAX_LINES = 300;
+export const MAX_QUANTITY_MILLI = 999_999_999_000;
+export const MAX_UNIT_PRICE = 999_999_999_999;
+export const MAX_LINE_AMOUNT = 999_999_999_999;
+export const MAX_ITEM_NAME = 300;
+export const MAX_ITEM_UNIT = 20;
+
+/** 顧客の各項目の上限。作成（POST）と更新（PUT）で共通。 */
+export const CUSTOMER_LIMITS = {
+  name: 200,
+  department: 200,
+  honorific: 4,
+  postal_code: 20,
+  address: 500,
+  email: 200,
+} as const;
+
+export function str(value: unknown, maxLength = 2000): string {
+  return typeof value === 'string' ? value.slice(0, maxLength) : '';
+}
+
+export function int(value: unknown, fallback = 0): number {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? Math.trunc(parsed) : fallback;
+}
+
+function isRealDate(text: string): boolean {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
+}
+
+export function isoDate(value: unknown, fallback: string): string {
+  const text = str(value, 10).trim();
+  if (!text) return fallback;
+  if (!isRealDate(text)) throw new HttpError(400, `日付が正しくありません: ${text}`);
+  return text;
+}
+
+export function isHonorific(value: string): boolean {
+  return (HONORIFICS as readonly string[]).includes(value);
+}
+
+export function normalizeCustomer(raw: unknown): CustomerSnapshot {
+  const source = (raw ?? {}) as Record<string, unknown>;
+  const honorific = str(source.honorific, CUSTOMER_LIMITS.honorific);
+  return {
+    name: str(source.name, CUSTOMER_LIMITS.name).trim(),
+    department: str(source.department, CUSTOMER_LIMITS.department),
+    honorific: isHonorific(honorific) ? honorific : '御中',
+    postal_code: str(source.postal_code, CUSTOMER_LIMITS.postal_code),
+    address: str(source.address, CUSTOMER_LIMITS.address),
+    email: str(source.email, CUSTOMER_LIMITS.email),
+  };
+}
+
+/**
+ * `PUT /api/customers/:id` の部分更新。
+ * 作成時（`normalizeCustomer`）と同じ上限・敬称のホワイトリストを掛ける。
+ */
+export function normalizeCustomerPatch(raw: unknown): Record<string, string | number> {
+  const body = (raw ?? {}) as Record<string, unknown>;
+  const patch: Record<string, string | number> = {};
+  if (body.name !== undefined) {
+    const name = str(body.name, CUSTOMER_LIMITS.name).trim();
+    if (!name) throw new HttpError(400, '顧客名を入力してください');
+    patch.name = name;
+  }
+  if (body.honorific !== undefined) {
+    const honorific = str(body.honorific, CUSTOMER_LIMITS.honorific);
+    patch.honorific = isHonorific(honorific) ? honorific : '御中';
+  }
+  for (const key of ['department', 'postal_code', 'address', 'email'] as const) {
+    if (body[key] !== undefined) patch[key] = str(body[key], CUSTOMER_LIMITS[key]);
+  }
+  if (body.is_archived !== undefined) patch.is_archived = int(body.is_archived) ? 1 : 0;
+  return patch;
+}
+
+/** `PUT /api/items/:id` の部分更新。作成時と同じ上限を掛ける。 */
+export function normalizeItemPatch(raw: unknown): Record<string, string | number> {
+  const body = (raw ?? {}) as Record<string, unknown>;
+  const patch: Record<string, string | number> = {};
+  if (body.name !== undefined) {
+    const name = str(body.name, MAX_ITEM_NAME).trim();
+    if (!name) throw new HttpError(400, '品目名を入力してください');
+    patch.name = name;
+  }
+  if (body.unit !== undefined) patch.unit = str(body.unit, MAX_ITEM_UNIT);
+  if (body.unit_price !== undefined) {
+    patch.unit_price = Math.min(MAX_UNIT_PRICE, Math.max(0, int(body.unit_price, 0)));
+  }
+  if (body.tax_rate !== undefined) {
+    const taxRate = int(body.tax_rate, 10);
+    patch.tax_rate = TAX_RATES.includes(taxRate) ? taxRate : 10;
+  }
+  if (body.is_archived !== undefined) patch.is_archived = int(body.is_archived) ? 1 : 0;
+  return patch;
+}
+
+export function normalizeLines(raw: unknown): InvoiceLine[] {
+  const lines = Array.isArray(raw) ? raw.slice(0, MAX_LINES) : [];
+  return lines.map((entry) => {
+    const line = (entry ?? {}) as Record<string, unknown>;
+    const taxRate = int(line.tax_rate, 10);
+    const quantityMilli = Math.max(0, int(line.quantity_milli, 0));
+    const unitPrice = Math.max(0, int(line.unit_price, 0));
+    if (quantityMilli > MAX_QUANTITY_MILLI) throw new HttpError(400, '数量が大きすぎます');
+    if (unitPrice > MAX_UNIT_PRICE) throw new HttpError(400, '単価が大きすぎます');
+    if (quantityMilli * unitPrice > MAX_LINE_AMOUNT * 1000) throw new HttpError(400, '明細の金額が大きすぎます');
+    return {
+      item_id: line.item_id == null ? null : int(line.item_id),
+      name: str(line.name, MAX_ITEM_NAME),
+      quantity_milli: quantityMilli,
+      unit: str(line.unit, MAX_ITEM_UNIT),
+      unit_price: unitPrice,
+      tax_rate: TAX_RATES.includes(taxRate) ? taxRate : 10,
+    };
+  });
+}
+
+export function normalizeInvoice(raw: unknown): InvoiceInput {
+  const source = (raw ?? {}) as Record<string, unknown>;
+  const issueDate = isoDate(source.issue_date, todayISO());
+  return {
+    number: str(source.number, 40).trim(),
+    issue_date: issueDate,
+    due_date: isoDate(source.due_date, monthEnd(issueDate, 1)),
+    status: source.status === 'issued' ? 'issued' : 'draft',
+    customer: normalizeCustomer(source.customer),
+    note: str(source.note, 5000),
+    lines: normalizeLines(source.lines),
+  };
+}

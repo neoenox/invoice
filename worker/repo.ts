@@ -333,29 +333,52 @@ function auditStatement(
     );
 }
 
+/** D1/SQLite の UNIQUE 制約違反か（エラー文にテーブル名や制約名が入るので、外へは出さない）。 */
+export function isUniqueViolation(error: unknown): boolean {
+  return error instanceof Error && /UNIQUE constraint failed/i.test(error.message);
+}
+
+/** 採番が混み合って、リトライしても空き番号を取れなかったとき（HTTP では 409）。 */
+export class InvoiceNumberConflictError extends Error {
+  constructor() {
+    super('請求書番号の採番が混み合っています。少し待ってからもう一度お試しください。');
+    this.name = 'InvoiceNumberConflictError';
+  }
+}
+
 /** 下書きを1件作る。番号は作成時に採番し、支払期限は翌月末を初期値にする。 */
 export async function createInvoice(db: D1Database, owner: number, issueDate = todayISO()): Promise<Invoice> {
-  const number = nextInvoiceNumber(await existingNumbers(db, owner), issueDate);
   const settings = await getSettings(db, owner);
   const now = new Date().toISOString();
-  const result = await db
-    .prepare(
-      `INSERT INTO invoices (owner_id, number, issue_date, due_date, status, customer_json, note, created_at, updated_at)
-       VALUES (?, ?, ?, ?, 'draft', ?, ?, ?, ?)`,
-    )
-    .bind(
-      owner,
-      number,
-      issueDate,
-      monthEnd(issueDate, 1),
-      JSON.stringify(EMPTY_CUSTOMER),
-      settings.default_note,
-      now,
-      now,
-    )
-    .run();
-  const id = Number(result.meta.last_row_id);
-  return (await getInvoice(db, owner, id))!;
+
+  // 採番は「既存の最大値 + 1」なので、同時に作ると同じ番号になる。
+  // 先に入れた側が勝ち、負けた側は読み直して次の番号でやり直す（issue #11）。
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const number = nextInvoiceNumber(await existingNumbers(db, owner), issueDate);
+    try {
+      const result = await db
+        .prepare(
+          `INSERT INTO invoices (owner_id, number, issue_date, due_date, status, customer_json, note, created_at, updated_at)
+           VALUES (?, ?, ?, ?, 'draft', ?, ?, ?, ?)`,
+        )
+        .bind(
+          owner,
+          number,
+          issueDate,
+          monthEnd(issueDate, 1),
+          JSON.stringify(EMPTY_CUSTOMER),
+          settings.default_note,
+          now,
+          now,
+        )
+        .run();
+      const id = Number(result.meta.last_row_id);
+      return (await getInvoice(db, owner, id))!;
+    } catch (error) {
+      if (!isUniqueViolation(error)) throw error;
+    }
+  }
+  throw new InvoiceNumberConflictError();
 }
 
 /**
@@ -471,15 +494,26 @@ export async function duplicateInvoice(
   const source = await getInvoice(db, owner, id);
   if (!source) return null;
   const issueDate = todayISO();
-  const number = nextInvoiceNumber(await existingNumbers(db, owner), issueDate);
   const now = new Date().toISOString();
-  const result = await db
-    .prepare(
-      `INSERT INTO invoices (owner_id, number, issue_date, due_date, status, customer_json, note, created_at, updated_at)
-       VALUES (?, ?, ?, ?, 'draft', ?, ?, ?, ?)`,
-    )
-    .bind(owner, number, issueDate, monthEnd(issueDate, 1), JSON.stringify(source.customer), source.note, now, now)
-    .run();
+
+  // 複製でも採番するので、作成と同じく衝突したら読み直してやり直す。
+  let number = '';
+  let result: D1Result | null = null;
+  for (let attempt = 0; attempt < 5 && !result; attempt += 1) {
+    number = nextInvoiceNumber(await existingNumbers(db, owner), issueDate);
+    try {
+      result = await db
+        .prepare(
+          `INSERT INTO invoices (owner_id, number, issue_date, due_date, status, customer_json, note, created_at, updated_at)
+           VALUES (?, ?, ?, ?, 'draft', ?, ?, ?, ?)`,
+        )
+        .bind(owner, number, issueDate, monthEnd(issueDate, 1), JSON.stringify(source.customer), source.note, now, now)
+        .run();
+    } catch (error) {
+      if (!isUniqueViolation(error)) throw error;
+    }
+  }
+  if (!result) throw new InvoiceNumberConflictError();
   const newId = Number(result.meta.last_row_id);
   const copy = {
     ...source,

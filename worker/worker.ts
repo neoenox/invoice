@@ -1,8 +1,21 @@
 import { Hono } from 'hono';
 import type { Context } from 'hono';
-import { formatQuantity, monthEnd, todayISO } from '../shared/calc';
+import { formatQuantity, todayISO } from '../shared/calc';
 import { csvCell } from '../shared/csv';
-import { HONORIFICS, type CustomerSnapshot, type InvoiceInput, type InvoiceLine, type Settings } from '../shared/types';
+import type { Settings } from '../shared/types';
+import {
+  MAX_ITEM_NAME,
+  MAX_ITEM_UNIT,
+  MAX_UNIT_PRICE,
+  TAX_RATES,
+  HttpError,
+  int,
+  normalizeCustomer,
+  normalizeCustomerPatch,
+  normalizeInvoice,
+  normalizeItemPatch,
+  str,
+} from '../shared/validate';
 import { renderInvoiceHtml } from '../server/template';
 import { verifyAccess } from './auth';
 import type { Env } from './env';
@@ -31,101 +44,10 @@ import {
 import { PdfUnavailableError, renderPdf } from './pdf';
 import * as repo from './repo';
 
-const TAX_RATES = [10, 8, 0];
-const MAX_LINES = 300;
-const MAX_QUANTITY_MILLI = 999_999_999_000;
-const MAX_UNIT_PRICE = 999_999_999_999;
-const MAX_LINE_AMOUNT = 999_999_999_999;
-
 /** 無料枠の CPU 10ms を守るため、アップロード画像は 200KB まで。 */
 const MAX_IMAGE_BYTES = 200 * 1024;
 /** 請求書1件の JSON は 1MB もあれば十分。12MB のパースは CPU 制限に触れる。 */
 const MAX_BODY_BYTES = 1024 * 1024;
-
-export class HttpError extends Error {
-  constructor(
-    readonly status: number,
-    message: string,
-  ) {
-    super(message);
-    this.name = 'HttpError';
-  }
-}
-
-function str(value: unknown, maxLength = 2000): string {
-  return typeof value === 'string' ? value.slice(0, maxLength) : '';
-}
-
-function int(value: unknown, fallback = 0): number {
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? Math.trunc(parsed) : fallback;
-}
-
-function isRealDate(text: string): boolean {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
-  if (!match) return false;
-  const year = Number(match[1]);
-  const month = Number(match[2]);
-  const day = Number(match[3]);
-  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
-  const date = new Date(Date.UTC(year, month - 1, day));
-  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
-}
-
-function isoDate(value: unknown, fallback: string): string {
-  const text = str(value, 10).trim();
-  if (!text) return fallback;
-  if (!isRealDate(text)) throw new HttpError(400, `日付が正しくありません: ${text}`);
-  return text;
-}
-
-function normalizeCustomer(raw: unknown): CustomerSnapshot {
-  const source = (raw ?? {}) as Record<string, unknown>;
-  const honorific = str(source.honorific, 4);
-  return {
-    name: str(source.name, 200).trim(),
-    department: str(source.department, 200),
-    honorific: (HONORIFICS as readonly string[]).includes(honorific) ? honorific : '御中',
-    postal_code: str(source.postal_code, 20),
-    address: str(source.address, 500),
-    email: str(source.email, 200),
-  };
-}
-
-function normalizeLines(raw: unknown): InvoiceLine[] {
-  const lines = Array.isArray(raw) ? raw.slice(0, MAX_LINES) : [];
-  return lines.map((entry) => {
-    const line = (entry ?? {}) as Record<string, unknown>;
-    const taxRate = int(line.tax_rate, 10);
-    const quantityMilli = Math.max(0, int(line.quantity_milli, 0));
-    const unitPrice = Math.max(0, int(line.unit_price, 0));
-    if (quantityMilli > MAX_QUANTITY_MILLI) throw new HttpError(400, '数量が大きすぎます');
-    if (unitPrice > MAX_UNIT_PRICE) throw new HttpError(400, '単価が大きすぎます');
-    if (quantityMilli * unitPrice > MAX_LINE_AMOUNT * 1000) throw new HttpError(400, '明細の金額が大きすぎます');
-    return {
-      item_id: line.item_id == null ? null : int(line.item_id),
-      name: str(line.name, 300),
-      quantity_milli: quantityMilli,
-      unit: str(line.unit, 20),
-      unit_price: unitPrice,
-      tax_rate: TAX_RATES.includes(taxRate) ? taxRate : 10,
-    };
-  });
-}
-
-function normalizeInvoice(raw: unknown): InvoiceInput {
-  const source = (raw ?? {}) as Record<string, unknown>;
-  const issueDate = isoDate(source.issue_date, todayISO());
-  return {
-    number: str(source.number, 40).trim(),
-    issue_date: issueDate,
-    due_date: isoDate(source.due_date, monthEnd(issueDate, 1)),
-    status: source.status === 'issued' ? 'issued' : 'draft',
-    customer: normalizeCustomer(source.customer),
-    note: str(source.note, 5000),
-    lines: normalizeLines(source.lines),
-  };
-}
 
 function safeFileName(value: string): string {
   return value.replace(/[\\/:*?"<>|\r\n]/g, '_').slice(0, 80);
@@ -212,6 +134,25 @@ export const app = new Hono<{ Bindings: Env }>();
 
 // 入口のパスワード（または Access）を最初に通す。
 app.use('*', gate);
+
+/**
+ * クロスサイト由来の状態変更を弾く（issue #14）。
+ * ブラウザは same-origin の POST/PUT/DELETE に Origin を付けるので、一致で判定できる。
+ * Origin / Sec-Fetch-Site を送らないクライアント（curl など）は従来どおり通す。
+ */
+app.use('*', async (c, next) => {
+  if (['GET', 'HEAD', 'OPTIONS'].includes(c.req.method)) return next();
+
+  const site = c.req.header('sec-fetch-site');
+  if (site && site !== 'same-origin' && site !== 'none') {
+    return c.json({ error: 'クロスサイトからのリクエストは許可されていません' }, 403);
+  }
+  const origin = c.req.header('origin');
+  if (origin && origin !== new URL(c.req.url).origin) {
+    return c.json({ error: 'クロスサイトからのリクエストは許可されていません' }, 403);
+  }
+  await next();
+});
 
 app.use('/api/*', async (c, next) => {
   const result = await verifyAccess(c.req.raw, c.env);
@@ -404,11 +345,14 @@ async function actorEmail(c: Context<{ Bindings: Env }>): Promise<string | null>
   return row?.email ?? null;
 }
 
-/** ユーザー一覧・追加・削除（ログイン中の人は全員管理者として扱う）。 */
+/** ユーザー一覧・承認・削除。一覧は管理者だけが全件を見られる（一般ユーザーには自分だけ）。 */
 app.get('/api/users', async (c) => {
   const me = await currentUser(c);
   if (!me) return c.json({ error: 'ログインが必要です' }, 401);
-  return c.json({ me: me.id, isAdmin: me.role === 'admin', users: await listUsers(c.env.DB) });
+  const isAdmin = me.role === 'admin';
+  // 一般ユーザーに他の人のメールアドレスを列挙させない（issue #13）。
+  const users = isAdmin ? await listUsers(c.env.DB) : [me];
+  return c.json({ me: me.id, isAdmin, users });
 });
 
 /** 承認（pending → active）。管理者のみ。 */
@@ -510,13 +454,7 @@ app.post('/api/customers', async (c) => {
 });
 
 app.put('/api/customers/:id', async (c) => {
-  const body = await readJson(c);
-  const patch: Record<string, string | number> = {};
-  for (const key of ['name', 'department', 'honorific', 'postal_code', 'address', 'email'] as const) {
-    if (body[key] !== undefined) patch[key] = str(body[key], 500);
-  }
-  if (body.is_archived !== undefined) patch.is_archived = int(body.is_archived) ? 1 : 0;
-  if (patch.name === '') throw new HttpError(400, '顧客名を入力してください');
+  const patch = normalizeCustomerPatch(await readJson(c));
   const updated = await repo.updateCustomer(c.env.DB, (await accountUserId(c))!, int(c.req.param('id')), patch);
   if (!updated) return c.json({ error: '顧客が見つかりません' }, 404);
   return c.json(updated);
@@ -528,13 +466,13 @@ app.get('/api/items', async (c) =>
 
 app.post('/api/items', async (c) => {
   const body = await readJson(c);
-  const name = str(body.name, 300).trim();
+  const name = str(body.name, MAX_ITEM_NAME).trim();
   if (!name) throw new HttpError(400, '品目名を入力してください');
   const taxRate = int(body.tax_rate, 10);
   return c.json(
     await repo.createItem(c.env.DB, (await accountUserId(c))!, {
       name,
-      unit: str(body.unit, 20),
+      unit: str(body.unit, MAX_ITEM_UNIT),
       unit_price: Math.min(MAX_UNIT_PRICE, Math.max(0, int(body.unit_price, 0))),
       tax_rate: TAX_RATES.includes(taxRate) ? taxRate : 10,
     }),
@@ -543,17 +481,7 @@ app.post('/api/items', async (c) => {
 });
 
 app.put('/api/items/:id', async (c) => {
-  const body = await readJson(c);
-  const patch: Record<string, string | number> = {};
-  if (body.name !== undefined) patch.name = str(body.name, 300).trim();
-  if (body.unit !== undefined) patch.unit = str(body.unit, 20);
-  if (body.unit_price !== undefined) patch.unit_price = Math.max(0, int(body.unit_price, 0));
-  if (body.tax_rate !== undefined) {
-    const taxRate = int(body.tax_rate, 10);
-    patch.tax_rate = TAX_RATES.includes(taxRate) ? taxRate : 10;
-  }
-  if (body.is_archived !== undefined) patch.is_archived = int(body.is_archived) ? 1 : 0;
-  if (patch.name === '') throw new HttpError(400, '品目名を入力してください');
+  const patch = normalizeItemPatch(await readJson(c));
   const updated = await repo.updateItem(c.env.DB, (await accountUserId(c))!, int(c.req.param('id')), patch);
   if (!updated) return c.json({ error: '品目が見つかりません' }, 404);
   return c.json(updated);
@@ -570,9 +498,14 @@ app.get('/api/invoices', async (c) =>
   ),
 );
 
-app.post('/api/invoices', async (c) =>
-  c.json(await repo.createInvoice(c.env.DB, (await accountUserId(c))!), 201),
-);
+app.post('/api/invoices', async (c) => {
+  try {
+    return c.json(await repo.createInvoice(c.env.DB, (await accountUserId(c))!), 201);
+  } catch (error) {
+    if (error instanceof repo.InvoiceNumberConflictError) return c.json({ error: error.message }, 409);
+    throw error;
+  }
+});
 
 app.post('/api/invoices/preview', async (c) => {
   const draft = normalizeInvoice(await readJson(c));
@@ -658,9 +591,14 @@ app.put('/api/invoices/:id', async (c) => {
 });
 
 app.post('/api/invoices/:id/duplicate', async (c) => {
-  const copy = await repo.duplicateInvoice(c.env.DB, (await accountUserId(c))!, int(c.req.param('id')), await actorEmail(c));
-  if (!copy) return c.json({ error: '請求書が見つかりません' }, 404);
-  return c.json(copy, 201);
+  try {
+    const copy = await repo.duplicateInvoice(c.env.DB, (await accountUserId(c))!, int(c.req.param('id')), await actorEmail(c));
+    if (!copy) return c.json({ error: '請求書が見つかりません' }, 404);
+    return c.json(copy, 201);
+  } catch (error) {
+    if (error instanceof repo.InvoiceNumberConflictError) return c.json({ error: error.message }, 409);
+    throw error;
+  }
 });
 
 app.delete('/api/invoices/:id', async (c) => {
@@ -726,8 +664,11 @@ app.notFound((c) => c.json({ error: 'not found' }, 404));
 app.onError((error, c) => {
   if (error instanceof HttpError) return c.json({ error: error.message }, error.status as 400);
   if (error instanceof PdfUnavailableError) return c.json({ error: error.message }, 503);
+  // 既知の一意制約違反は 409（エラー文にはテーブル名・制約名が入るので返さない）。
+  if (repo.isUniqueViolation(error)) return c.json({ error: '同じ内容が既に登録されています' }, 409);
+  // 詳細（SQL・スキーマ・制約名）はログにだけ残し、応答は汎用文言にする（issue #22）。
   console.error(error);
-  return c.json({ error: error instanceof Error ? error.message : 'サーバーエラー' }, 500);
+  return c.json({ error: 'サーバーエラーが発生しました。時間をおいてもう一度お試しください。' }, 500);
 });
 
 export default {
