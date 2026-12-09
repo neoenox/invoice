@@ -212,6 +212,19 @@ npm run dev:worker   # http://127.0.0.1:8787
 
 `.dev.vars` の `PASSWORD_PEPPER` / `SESSION_SECRET` を埋めると、ローカルでもログインが有効になる（推奨）。`ENVIRONMENT=development` は「localhost での開発専用」で、このときだけ認証設定なしでも `localhost` / `127.0.0.1` からのアクセスを通す。本番（`ENVIRONMENT=production`）で認証の設定が無い・片方だけの場合は、データを返さず 500 になる。
 
+## テストと CI
+
+```bash
+npm test                      # 単体（PDF 以外）
+npx vitest run tests/pdf.e2e.test.ts   # 帳票の E2E（Chrome/Edge が必要）
+node scripts/smoke.mjs        # デプロイ後のスモーク（読み取りのみ）
+```
+
+- Worker のテストは `app.request()` を直接叩き、`node:sqlite` に全マイグレーションを適用した D1 アダプタを使う（`tests/worker-*.test.ts`）。認証・承認待ち・セッション失効・テナント分離・採番の競合・Access の email 突合はここで回帰を見ている。
+- CI（`.github/workflows/deploy.yml`）は `npm ci` で lock どおりにインストールし、型・テスト・ビルドを確認する。lock には Linux 用の optional 依存も含めてあるので、プラットフォームを混ぜても再現する。`npm audit` はレポートのみ（失敗にはしない）。
+- `pdf` ジョブが Chrome と Noto CJK フォントを入れて PDF E2E を実行する。PR でも main でも必須。
+- main へのデプロイ後、`scripts/smoke.mjs` が走る。`SMOKE_EMAIL` / `SMOKE_PASSWORD`（スモーク専用ユーザー）を Secrets に入れておくと、ログイン→請求書作成→PDF→削除まで確認する。無ければ読み取り（status・未認証 401・フォント CSS）だけ。
+
 ## データ移行（ローカルの invoice.db から）
 
 ```bash

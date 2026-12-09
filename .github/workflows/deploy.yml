@@ -29,25 +29,54 @@ jobs:
           cache: npm
 
       - name: Install
-        # Windows で作った package-lock.json には Linux 用のネイティブ依存（rolldown など）が
-        # 入らず、Linux 上で解決できずに落ちる。CI では lock を捨てて入れ直す。
-        run: rm -f package-lock.json && npm install --no-audit --no-fund
+        # すべてのプラットフォーム向けの optional 依存を含む lock をコミットしているので、
+        # Linux でも `npm ci` で再現性のあるインストールができる（issue #18）。
+        run: npm ci --no-audit --no-fund
+
+      - name: 依存の監査（レポートのみ）
+        continue-on-error: true
+        run: npm audit --audit-level=high
 
       - name: Typecheck
         run: npm run typecheck
 
       - name: Test
-        # PDF の e2e は実ブラウザ（Chrome）が要るのでCIでは除外する
         run: npx vitest run --exclude tests/pdf.e2e.test.ts
 
       - name: Build
         run: npm run build
 
+  pdf:
+    name: PDF（E2E）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci --no-audit --no-fund
+
+      - name: Chrome と日本語フォント
+        # GitHub の ubuntu ランナーには Chrome が入っている（/usr/bin/google-chrome）。
+        # 帳票の文字化けを避けるため CJK フォントを足す。
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fonts-noto-cjk
+          test -x /usr/bin/google-chrome
+
+      - name: PDF E2E
+        run: npx vitest run tests/pdf.e2e.test.ts
+        env:
+          CHROME_PATH: /usr/bin/google-chrome
+
   deploy:
     name: デプロイ
     # PR ではデプロイしない（main への push と手動実行のみ）
     if: github.event_name != 'pull_request'
-    needs: check
+    needs: [check, pdf]
     runs-on: ubuntu-latest
     environment: production
     steps:
@@ -59,7 +88,7 @@ jobs:
           cache: npm
 
       - name: Install
-        run: rm -f package-lock.json && npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
 
       - name: Build
         # check ジョブとはファイルを共有しないため、ここでも dist を作る
@@ -73,3 +102,12 @@ jobs:
 
       - name: Deploy fonts
         run: npx wrangler deploy -c wrangler.fonts.jsonc
+
+      - name: スモークテスト
+        # SMOKE_EMAIL / SMOKE_PASSWORD（専用ユーザー）が Secrets にあるときだけ、
+        # ログイン→請求書作成→PDF→削除まで確認する。無ければ読み取りだけ。
+        env:
+          SMOKE_EMAIL: ${{ secrets.SMOKE_EMAIL }}
+          SMOKE_PASSWORD: ${{ secrets.SMOKE_PASSWORD }}
+          BASE_URL: ${{ vars.BASE_URL }}
+        run: node scripts/smoke.mjs
