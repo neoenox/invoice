@@ -86,7 +86,12 @@ afterEach(() => {
 function env(): Env {
   return {
     DB: database,
-    ASSETS_KV: { get: async () => null, put: async () => undefined, delete: async () => undefined },
+    ASSETS_KV: {
+      get: async () => null,
+      put: async () => undefined,
+      delete: async () => undefined,
+      list: async () => ({ keys: [], list_complete: true }),
+    },
     ASSETS: { fetch: async () => new Response('<html>app</html>', { headers: { 'Content-Type': 'text/html' } }) },
     BROWSER: {},
     PASSWORD_PEPPER,

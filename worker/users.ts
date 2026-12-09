@@ -153,11 +153,98 @@ export async function userById(db: D1Database, id: number): Promise<UserSummary 
     .first<UserSummary>();
 }
 
-/** ユーザーを削除する。残り1人のときは削除しない（呼び出し側で判定）。 */
-export async function deleteUser(db: D1Database, id: number): Promise<boolean> {
-  if ((await userCount(db)) <= 1) return false;
-  const result = await db.prepare('DELETE FROM users WHERE id = ?').bind(id).run();
-  return result.meta.changes > 0;
+/** 削除する前に数えた件数（監査ログと応答に残す）。 */
+export interface UserDataCounts {
+  invoices: number;
+  invoiceLines: number;
+  customers: number;
+  items: number;
+}
+
+/** KV の一覧・削除だけを使う最小の型（テストで差し替えられるように）。 */
+export interface KVAssetsLike {
+  list(options?: { prefix?: string; cursor?: string }): Promise<{
+    keys: { name: string }[];
+    list_complete: boolean;
+    cursor?: string;
+  }>;
+  delete(key: string): Promise<void>;
+}
+
+/** このユーザーが持っている D1 の行数を数える（監査ログ用）。 */
+export async function userDataCounts(db: D1Database, id: number): Promise<UserDataCounts> {
+  const row = await db
+    .prepare(
+      `SELECT
+         (SELECT COUNT(*) FROM invoices WHERE owner_id = ?1) AS invoices,
+         (SELECT COUNT(*) FROM invoice_lines WHERE invoice_id IN (SELECT id FROM invoices WHERE owner_id = ?1)) AS invoiceLines,
+         (SELECT COUNT(*) FROM customers WHERE owner_id = ?1) AS customers,
+         (SELECT COUNT(*) FROM items WHERE owner_id = ?1) AS items`,
+    )
+    .bind(id)
+    .first<UserDataCounts>();
+  return row ?? { invoices: 0, invoiceLines: 0, customers: 0, items: 0 };
+}
+
+/**
+ * ユーザーに紐づく資産（画像・発行済み PDF・ログイン失敗カウンタ）を KV から消す。
+ * 失敗したキーを返す（残骸を黙って見逃さない）。
+ */
+export async function deleteUserAssets(
+  kv: KVAssetsLike,
+  ownerId: number,
+  extraKeys: string[] = [],
+): Promise<string[]> {
+  const failed: string[] = [];
+  const keys: string[] = [...extraKeys];
+  for (const prefix of [`image/${ownerId}/`, `issued/${ownerId}/`]) {
+    let cursor: string | undefined;
+    do {
+      const page = await kv.list({ prefix, cursor });
+      for (const key of page.keys) keys.push(key.name);
+      cursor = page.list_complete ? undefined : page.cursor;
+    } while (cursor);
+  }
+  for (const key of keys) {
+    try {
+      await kv.delete(key);
+    } catch {
+      failed.push(key);
+    }
+  }
+  return failed;
+}
+
+/**
+ * ユーザーを完全削除する（issue #9）。
+ *
+ * 方針: ユーザー行・請求書・明細・顧客・品目・設定・KV の画像と発行 PDF を消す。
+ * 監査ログは残す（誰がいつ何を消したかの記録なので、削除対象にしない）。
+ * 残り1人のときは削除しない（最後の管理者を消さないための最終防衛。呼び出し側でも判定する）。
+ *
+ * KV を先に消してから D1 を消す。KV が一部失敗しても D1 は消し切り、失敗キーを返す
+ * （キーは owner id の接頭辞で決まるので、あとから同じ操作で掃除できる）。
+ */
+export async function purgeUser(
+  db: D1Database,
+  kv: KVAssetsLike,
+  id: number,
+  email: string,
+): Promise<(UserDataCounts & { assetsFailed: string[] }) | null> {
+  if ((await userCount(db)) <= 1) return null;
+  const counts = await userDataCounts(db, id);
+  const assetsFailed = await deleteUserAssets(kv, id, [`login-fail:${normalizeEmail(email)}`]);
+  await db.batch([
+    db
+      .prepare('DELETE FROM invoice_lines WHERE invoice_id IN (SELECT id FROM invoices WHERE owner_id = ?)')
+      .bind(id),
+    db.prepare('DELETE FROM invoices WHERE owner_id = ?').bind(id),
+    db.prepare('DELETE FROM customers WHERE owner_id = ?').bind(id),
+    db.prepare('DELETE FROM items WHERE owner_id = ?').bind(id),
+    db.prepare('DELETE FROM user_settings WHERE user_id = ?').bind(id),
+    db.prepare('DELETE FROM users WHERE id = ?').bind(id),
+  ]);
+  return { ...counts, assetsFailed };
 }
 
 export async function createUser(
