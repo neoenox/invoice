@@ -4,7 +4,8 @@ export type Route =
   | { name: 'invoice'; id: number }
   | { name: 'customers' }
   | { name: 'items' }
-  | { name: 'settings' };
+  | { name: 'settings' }
+  | { name: 'account' };
 
 export function parseHash(hash: string): Route {
   const path = hash.replace(/^#/, '');
@@ -14,5 +15,6 @@ export function parseHash(hash: string): Route {
   if (path === '/customers') return { name: 'customers' };
   if (path === '/items') return { name: 'items' };
   if (path === '/settings') return { name: 'settings' };
+  if (path === '/account') return { name: 'account' };
   return { name: 'list' };
 }

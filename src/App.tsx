@@ -1,11 +1,15 @@
 import { useCallback, useEffect, useState } from 'react';
+import { api } from './api';
 import type { Route } from './routes';
 import { parseHash } from './routes';
+import { AccountPage } from './pages/AccountPage';
 import { CustomersPage } from './pages/CustomersPage';
 import { InvoiceEditorPage } from './pages/InvoiceEditorPage';
 import { InvoiceListPage } from './pages/InvoiceListPage';
 import { ItemsPage } from './pages/ItemsPage';
 import { SettingsPage } from './pages/SettingsPage';
+import { SignInPage } from './pages/SignInPage';
+import { SignUpPage } from './pages/SignUpPage';
 import { NewInvoiceRedirect } from './pages/NewInvoiceRedirect';
 
 const NAV = [
@@ -15,8 +19,38 @@ const NAV = [
   { hash: '#/settings', label: '設定', match: ['settings'] },
 ];
 
+type AuthState =
+  | { phase: 'loading' }
+  | { phase: 'out'; hasUser: boolean; token: string; mode: 'signin' | 'signup' }
+  | { phase: 'in'; email: string };
+
+/** 初回登録用トークン（?token=... で渡される）。 */
+function readSetupToken(): string {
+  return new URLSearchParams(window.location.search).get('token') ?? '';
+}
+
 export function App() {
+  const [auth, setAuth] = useState<AuthState>({ phase: 'loading' });
   const [route, setRoute] = useState<Route>(() => parseHash(window.location.hash));
+
+  const refresh = useCallback(async () => {
+    try {
+      const status = await api.authStatus();
+      if (status.signedIn && status.email) {
+        setAuth({ phase: 'in', email: status.email });
+        return;
+      }
+      const token = readSetupToken();
+      const mode = status.hasUser ? 'signin' : 'signup';
+      setAuth({ phase: 'out', hasUser: status.hasUser, token, mode });
+    } catch {
+      setAuth({ phase: 'out', hasUser: true, token: readSetupToken(), mode: 'signin' });
+    }
+  }, []);
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
 
   useEffect(() => {
     const onChange = () => setRoute(parseHash(window.location.hash));
@@ -24,9 +58,38 @@ export function App() {
     return () => window.removeEventListener('hashchange', onChange);
   }, []);
 
+  useEffect(() => {
+    const onUnauthorized = () => void refresh();
+    window.addEventListener('invoice:unauthorized', onUnauthorized);
+    return () => window.removeEventListener('invoice:unauthorized', onUnauthorized);
+  }, [refresh]);
+
   const go = useCallback((hash: string) => {
     window.location.hash = hash;
   }, []);
+
+  if (auth.phase === 'loading') {
+    return <div className="auth-wrap muted">読み込み中…</div>;
+  }
+
+  if (auth.phase === 'out') {
+    if (auth.mode === 'signup') {
+      return (
+        <SignUpPage
+          token={auth.token}
+          onSignedIn={() => void refresh()}
+          onNeedSignIn={() => setAuth({ ...auth, mode: 'signin' })}
+        />
+      );
+    }
+    return (
+      <SignInPage
+        showSignUp={!auth.hasUser}
+        onSignedIn={() => void refresh()}
+        onNeedSignUp={() => setAuth({ ...auth, mode: 'signup' })}
+      />
+    );
+  }
 
   const isEditor = route.name === 'invoice';
 
@@ -48,7 +111,20 @@ export function App() {
             </a>
           ))}
         </nav>
-        <div className="sidebar-foot">ローカル専用</div>
+        <div className="sidebar-foot">
+          <a href="#/account" title={auth.email}>
+            アカウント
+          </a>
+          <button
+            type="button"
+            onClick={async () => {
+              await api.signOut().catch(() => undefined);
+              void refresh();
+            }}
+          >
+            サインアウト
+          </button>
+        </div>
       </aside>
       <main className={isEditor ? 'main main-editor' : 'main'}>
         {route.name === 'list' && <InvoiceListPage go={go} />}
@@ -57,6 +133,7 @@ export function App() {
         {route.name === 'customers' && <CustomersPage />}
         {route.name === 'items' && <ItemsPage />}
         {route.name === 'settings' && <SettingsPage />}
+        {route.name === 'account' && <AccountPage />}
       </main>
     </div>
   );

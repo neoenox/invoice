@@ -308,8 +308,10 @@ export function listInvoices(db: DatabaseSync, query: string, status: string): I
   const where: string[] = [];
   const params: string[] = [];
   if (query) {
-    where.push('(number LIKE ? OR customer_json LIKE ?)');
-    params.push(`%${query}%`, `%${query}%`);
+    // % と _ は LIKE のワイルドカード。記号を含む検索語が全件一致にならないようエスケープする。
+    const pattern = `%${query.replace(/[\\%_]/g, (char) => `\\${char}`)}%`;
+    where.push("(number LIKE ? ESCAPE '\\' OR customer_json LIKE ? ESCAPE '\\')");
+    params.push(pattern, pattern);
   }
   if (status) {
     where.push('status = ?');

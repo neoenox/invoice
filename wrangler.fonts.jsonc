@@ -1,0 +1,14 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "invoice-fonts",
+  "main": "worker/fonts.ts",
+  "compatibility_date": "2026-12-09",
+  "assets": {
+    "directory": "./public/fonts",
+    "binding": "ASSETS",
+    "run_worker_first": ["/*"]
+  },
+  "vars": {
+    "ALLOWED_ORIGINS": "https://invoice.kaenozu.workers.dev"
+  }
+}

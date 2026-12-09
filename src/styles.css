@@ -116,6 +116,37 @@ a {
   font-size: 10.5px;
   color: #7b8794;
   border-top: 1px solid #2b3744;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.sidebar-foot a {
+  color: #a9b6c4;
+  text-decoration: none;
+}
+
+.sidebar-foot a:hover {
+  color: #fff;
+}
+
+.sidebar-foot form {
+  margin: 0;
+}
+
+.sidebar-foot button {
+  border: 0;
+  background: none;
+  padding: 0;
+  color: #a9b6c4;
+  font: inherit;
+  cursor: pointer;
+}
+
+.sidebar-foot button:hover {
+  color: #fff;
+  text-decoration: underline;
 }
 
 .main {
@@ -744,4 +775,49 @@ select.input {
 
 .toolbar select.input {
   width: 150px;
+}
+
+/* サインイン / 初回登録 */
+.auth-wrap {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+
+.auth-card {
+  width: min(380px, 100%);
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 28px;
+  box-shadow: 0 2px 16px rgba(26, 31, 38, 0.08);
+}
+
+.auth-brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 700;
+  margin-bottom: 6px;
+}
+
+.auth-lead {
+  margin: 0 0 18px;
+  font-size: 12px;
+}
+
+.auth-submit {
+  width: 100%;
+  margin-top: 4px;
+  padding: 11px;
+  font-size: 15px;
+}
+
+/* パスワード欄は英語入力であることをブラウザに示す */
+.input-password {
+  ime-mode: inactive;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  letter-spacing: 0.05em;
 }

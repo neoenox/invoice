@@ -10,9 +10,19 @@ function esc(value: string): string {
     .replace(/'/g, '&#39;');
 }
 
-export function renderInvoiceHtml(invoice: InvoiceInput, settings: Settings): string {
+export interface RenderOptions {
+  /** ロゴのURL。省略時は /assets/<file>（同一オリジン配信）。 */
+  logoUrl?: string | null;
+  /** 印影のURL。省略時は /assets/<file>。 */
+  hankoUrl?: string | null;
+  /** フォントCSSのURL。省略時は /fonts/noto.css。 */
+  fontHref?: string;
+}
+
+export function renderInvoiceHtml(invoice: InvoiceInput, settings: Settings, options: RenderOptions = {}): string {
   const totals = computeTotals(invoice.lines);
   const customer = invoice.customer;
+  const fontHref = options.fontHref ?? '/fonts/noto.css';
 
   const rows = invoice.lines.length
     ? invoice.lines
@@ -43,8 +53,10 @@ export function renderInvoiceHtml(invoice: InvoiceInput, settings: Settings): st
     ? `<tr><th>非課税対象</th><td>${formatMoney(totals.taxGroups.find((group) => group.rate === 0)!.base)}</td></tr>`
     : '';
 
-  const logo = settings.logo_file ? `<img class="logo" src="/assets/${esc(settings.logo_file)}" alt="">` : '';
-  const hanko = settings.hanko_file ? `<img class="hanko" src="/assets/${esc(settings.hanko_file)}" alt="">` : '';
+  const logoUrl = settings.logo_file ? (options.logoUrl ?? `/assets/${settings.logo_file}`) : null;
+  const hankoUrl = settings.hanko_file ? (options.hankoUrl ?? `/assets/${settings.hanko_file}`) : null;
+  const logo = logoUrl ? `<img class="logo" src="${esc(logoUrl)}" alt="">` : '';
+  const hanko = hankoUrl ? `<img class="hanko" src="${esc(hankoUrl)}" alt="">` : '';
 
   const fromLines = [
     settings.address ? `<div>${esc(settings.address)}</div>` : '',
@@ -66,7 +78,7 @@ export function renderInvoiceHtml(invoice: InvoiceInput, settings: Settings): st
 <head>
 <meta charset="utf-8">
 <title>請求書 ${esc(invoice.number)}</title>
-<link rel="stylesheet" href="/fonts/noto.css">
+<link rel="stylesheet" href="${esc(fontHref)}">
 <style>
   * { box-sizing: border-box; }
   html, body { margin: 0; padding: 0; background: #fff; }

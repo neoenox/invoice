@@ -23,13 +23,22 @@ export function findChrome(): string {
 
 let browserPromise: Promise<Browser> | null = null;
 
+/**
+ * Linux の root 実行（コンテナ等）では Chrome のサンドボックスが動かないため無効化する。
+ * Windows / macOS / 非 root では OS のサンドボックスを維持する。
+ */
+function sandboxArgs(): string[] {
+  const isRootLinux = process.platform === 'linux' && typeof process.getuid === 'function' && process.getuid() === 0;
+  return isRootLinux ? ['--no-sandbox'] : [];
+}
+
 async function getBrowser(): Promise<Browser> {
   if (!browserPromise) {
     browserPromise = puppeteer
       .launch({
         executablePath: findChrome(),
         headless: true,
-        args: ['--no-sandbox', '--disable-dev-shm-usage', '--hide-scrollbars'],
+        args: [...sandboxArgs(), '--disable-dev-shm-usage', '--hide-scrollbars'],
       })
       .catch((error) => {
         browserPromise = null;
@@ -60,7 +69,12 @@ export async function renderPdf(html: string, baseUrl: string): Promise<Buffer> 
   const browser = await getBrowser();
   const page = await browser.newPage();
   try {
-    const withBase = html.replace('<head>', `<head><base href="${baseUrl}/">`);
+    // baseUrl はサーバー側で検証済みのローカルURL。念のため属性を壊す文字を落とす。
+    const safeBase = baseUrl.replace(/["'<>\s]/g, '');
+    // 先に同一オリジンを確立しておく。以降の setContent は document.open/write なので
+    // オリジンは http://127.0.0.1:8710 のままになり、フォントを CORS なしで読める。
+    await page.goto(`${safeBase}/`, { waitUntil: 'domcontentloaded', timeout: 15_000 }).catch(() => undefined);
+    const withBase = html.replace('<head>', `<head><base href="${safeBase}/">`);
     await page.setContent(withBase, { waitUntil: 'load', timeout: 30_000 });
     await page.evaluate(async () => {
       await document.fonts.ready;

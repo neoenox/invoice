@@ -70,6 +70,8 @@ export function openDb(dataDir: string): DatabaseSync {
   fs.mkdirSync(dataDir, { recursive: true });
   const db = new DatabaseSync(path.join(dataDir, 'invoice.db'));
   db.exec('PRAGMA journal_mode = WAL');
+  // 別プロセス（バックアップ・DBビューア等）がロックを持っていても即エラーにしない。
+  db.exec('PRAGMA busy_timeout = 5000');
   db.exec('PRAGMA foreign_keys = ON');
   db.exec(SCHEMA);
   db.prepare('INSERT OR IGNORE INTO settings (id) VALUES (1)').run();

@@ -1,0 +1,498 @@
+import { Hono } from 'hono';
+import type { Context } from 'hono';
+import { monthEnd, todayISO } from '../shared/calc';
+import { HONORIFICS, type CustomerSnapshot, type InvoiceInput, type InvoiceLine, type Settings } from '../shared/types';
+import { renderInvoiceHtml } from '../server/template';
+import { verifyAccess } from './auth';
+import type { Env } from './env';
+import { gate, clearSessionCookie, sessionCookie, sessionUserId } from './gate';
+import {
+  clearFailures,
+  createUser,
+  findUser,
+  passwordProblem,
+  recordFailure,
+  safeEqual,
+  tooManyAttempts,
+  updatePassword,
+  userCount,
+  verifyPassword,
+  type UserRow,
+} from './users';
+import { PdfUnavailableError, renderPdf } from './pdf';
+import * as repo from './repo';
+
+const TAX_RATES = [10, 8, 0];
+const MAX_LINES = 300;
+const MAX_QUANTITY_MILLI = 999_999_999_000;
+const MAX_UNIT_PRICE = 999_999_999_999;
+const MAX_LINE_AMOUNT = 999_999_999_999;
+
+/** 無料枠の CPU 10ms を守るため、アップロード画像は 200KB まで。 */
+const MAX_IMAGE_BYTES = 200 * 1024;
+/** 請求書1件の JSON は 1MB もあれば十分。12MB のパースは CPU 制限に触れる。 */
+const MAX_BODY_BYTES = 1024 * 1024;
+
+export class HttpError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'HttpError';
+  }
+}
+
+function str(value: unknown, maxLength = 2000): string {
+  return typeof value === 'string' ? value.slice(0, maxLength) : '';
+}
+
+function int(value: unknown, fallback = 0): number {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? Math.trunc(parsed) : fallback;
+}
+
+function isRealDate(text: string): boolean {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
+}
+
+function isoDate(value: unknown, fallback: string): string {
+  const text = str(value, 10).trim();
+  if (!text) return fallback;
+  if (!isRealDate(text)) throw new HttpError(400, `日付が正しくありません: ${text}`);
+  return text;
+}
+
+function normalizeCustomer(raw: unknown): CustomerSnapshot {
+  const source = (raw ?? {}) as Record<string, unknown>;
+  const honorific = str(source.honorific, 4);
+  return {
+    name: str(source.name, 200).trim(),
+    department: str(source.department, 200),
+    honorific: (HONORIFICS as readonly string[]).includes(honorific) ? honorific : '御中',
+    postal_code: str(source.postal_code, 20),
+    address: str(source.address, 500),
+    email: str(source.email, 200),
+  };
+}
+
+function normalizeLines(raw: unknown): InvoiceLine[] {
+  const lines = Array.isArray(raw) ? raw.slice(0, MAX_LINES) : [];
+  return lines.map((entry) => {
+    const line = (entry ?? {}) as Record<string, unknown>;
+    const taxRate = int(line.tax_rate, 10);
+    const quantityMilli = Math.max(0, int(line.quantity_milli, 0));
+    const unitPrice = Math.max(0, int(line.unit_price, 0));
+    if (quantityMilli > MAX_QUANTITY_MILLI) throw new HttpError(400, '数量が大きすぎます');
+    if (unitPrice > MAX_UNIT_PRICE) throw new HttpError(400, '単価が大きすぎます');
+    if (quantityMilli * unitPrice > MAX_LINE_AMOUNT * 1000) throw new HttpError(400, '明細の金額が大きすぎます');
+    return {
+      item_id: line.item_id == null ? null : int(line.item_id),
+      name: str(line.name, 300),
+      quantity_milli: quantityMilli,
+      unit: str(line.unit, 20),
+      unit_price: unitPrice,
+      tax_rate: TAX_RATES.includes(taxRate) ? taxRate : 10,
+    };
+  });
+}
+
+function normalizeInvoice(raw: unknown): InvoiceInput {
+  const source = (raw ?? {}) as Record<string, unknown>;
+  const issueDate = isoDate(source.issue_date, todayISO());
+  return {
+    number: str(source.number, 40).trim(),
+    issue_date: issueDate,
+    due_date: isoDate(source.due_date, monthEnd(issueDate, 1)),
+    status: source.status === 'issued' ? 'issued' : 'draft',
+    customer: normalizeCustomer(source.customer),
+    note: str(source.note, 5000),
+    lines: normalizeLines(source.lines),
+  };
+}
+
+function safeFileName(value: string): string {
+  return value.replace(/[\\/:*?"<>|\r\n]/g, '_').slice(0, 80);
+}
+
+async function readJson(c: Context<{ Bindings: Env }>): Promise<Record<string, unknown>> {
+  const text = await c.req.text();
+  if (text.length > MAX_BODY_BYTES) throw new HttpError(413, 'リクエストが大きすぎます');
+  if (!text.trim()) return {};
+  try {
+    const parsed: unknown = JSON.parse(text);
+    return (parsed ?? {}) as Record<string, unknown>;
+  } catch {
+    throw new HttpError(400, 'JSONを解釈できませんでした');
+  }
+}
+
+interface ParsedImage {
+  ext: 'png' | 'jpg';
+  bytes: Uint8Array;
+}
+
+/** data URL のマジックバイトを検証して画像として受け取る。 */
+function parseImageDataUrl(dataUrl: string): ParsedImage {
+  const match = /^data:image\/(png|jpeg);base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl);
+  if (!match) throw new HttpError(400, '画像はPNGまたはJPEGを指定してください');
+
+  const binary = atob(match[2] ?? '');
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+
+  if (bytes.length > MAX_IMAGE_BYTES) throw new HttpError(400, '画像は200KB以下にしてください');
+
+  const isPng = bytes.length > 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47;
+  const isJpeg = bytes.length > 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+  if (!isPng && !isJpeg) throw new HttpError(400, '画像データを読み取れませんでした');
+
+  return { ext: isPng ? 'png' : 'jpg', bytes };
+}
+
+function imageKey(name: string): string {
+  return `image/${name}`;
+}
+
+function contentTypeOf(name: string): string {
+  return name.endsWith('.png') ? 'image/png' : 'image/jpeg';
+}
+
+function base64Of(bytes: Uint8Array): string {
+  let binary = '';
+  const chunk = 0x2000;
+  for (let index = 0; index < bytes.length; index += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(index, index + chunk));
+  }
+  return btoa(binary);
+}
+
+async function imageDataUrl(env: Env, name: string): Promise<string | null> {
+  const bytes = (await env.ASSETS_KV.get(imageKey(name), 'arrayBuffer')) as ArrayBuffer | null;
+  if (!bytes) return null;
+  return `data:${contentTypeOf(name)};base64,${base64Of(new Uint8Array(bytes))}`;
+}
+
+function fontBase(env: Env): string {
+  const base = (env.FONT_BASE ?? '').replace(/\/$/, '');
+  return base || '';
+}
+
+const app = new Hono<{ Bindings: Env }>();
+
+// 入口のパスワード（または Access）を最初に通す。
+app.use('*', gate);
+
+app.use('/api/*', async (c, next) => {
+  const result = await verifyAccess(c.req.raw, c.env);
+  if (!result.ok) return c.json({ error: 'ログインが必要です' }, 401);
+  await next();
+});
+
+app.get('/api/settings', async (c) => c.json(await repo.getSettings(c.env.DB)));
+
+// ---- 認証（未ログインでも通す） ----
+
+app.get('/api/auth/status', async (c) => {
+  const users = await userCount(c.env.DB);
+  const id = await sessionUserId(c);
+  let email: string | null = null;
+  if (id) {
+    const row = await c.env.DB.prepare('SELECT email FROM users WHERE id = ?').bind(id).first<{ email: string }>();
+    email = row?.email ?? null;
+  }
+  return c.json({ hasUser: users > 0, signedIn: Boolean(email), email });
+});
+
+app.post('/api/auth/login', async (c) => {
+  if (!c.env.PASSWORD_PEPPER) return c.json({ error: 'パスワード認証が無効です' }, 400);
+  const body = await readJson(c);
+  const email = str(body.email, 200).trim();
+  // IME が日本語のままだと全角英数が入るので、NFKC で半角に揃えてから照合する。
+  const password = str(body.password, 200).normalize('NFKC');
+  if (!email || !password) return c.json({ error: 'メールアドレスとパスワードを入力してください' }, 400);
+
+  if (await tooManyAttempts(c.env.ASSETS_KV, email)) {
+    return c.json({ error: '失敗が続いています。15分ほど待ってからお試しください。' }, 429);
+  }
+  const user = await findUser(c.env.DB, email);
+  const valid = user ? await verifyPassword(c.env.PASSWORD_PEPPER, user.password_hash, password) : false;
+  if (!user || !valid) {
+    await recordFailure(c.env.ASSETS_KV, email);
+    return c.json({ error: 'メールアドレスまたはパスワードが違います' }, 401);
+  }
+  await clearFailures(c.env.ASSETS_KV, email);
+  c.header('Set-Cookie', await sessionCookie(c, user.id));
+  return c.json({ ok: true, email: user.email });
+});
+
+app.post('/api/auth/signup', async (c) => {
+  if (!c.env.PASSWORD_PEPPER) return c.json({ error: 'パスワード認証が無効です' }, 400);
+  if ((await userCount(c.env.DB)) > 0) {
+    return c.json({ error: 'アカウントは既に作成されています。サインインしてください。' }, 409);
+  }
+  const body = await readJson(c);
+  const email = str(body.email, 200).trim();
+  const password = str(body.password, 200).normalize('NFKC');
+  const token = str(body.token, 200);
+  if (!c.env.SETUP_TOKEN || !safeEqual(token, c.env.SETUP_TOKEN)) {
+    return c.json({ error: '初期設定用のトークンが正しくありません' }, 403);
+  }
+  if (!email.includes('@')) return c.json({ error: 'メールアドレスを確認してください' }, 400);
+  const problem = passwordProblem(password, email);
+  if (problem) return c.json({ error: problem }, 400);
+
+  const id = await createUser(c.env.DB, c.env.PASSWORD_PEPPER, email, password);
+  c.header('Set-Cookie', await sessionCookie(c, id));
+  return c.json({ ok: true, email }, 201);
+});
+
+app.post('/api/auth/logout', async (c) => {
+  c.header('Set-Cookie', clearSessionCookie());
+  return c.json({ ok: true });
+});
+
+/** ログイン中のユーザー。Access 使用時（Cookie なし）は先頭のユーザーを使う。 */
+async function accountUserId(c: Context<{ Bindings: Env }>): Promise<number | null> {
+  const fromCookie = await sessionUserId(c);
+  if (fromCookie) return fromCookie;
+  if (!c.env.TEAM_DOMAIN) return null;
+  const row = await c.env.DB.prepare('SELECT id FROM users ORDER BY id LIMIT 1').first<{ id: number }>();
+  return row?.id ?? null;
+}
+
+app.get('/api/account', async (c) => {
+  const id = await accountUserId(c);
+  if (!id) return c.json({ error: 'ログインが必要です' }, 401);
+  const row = await c.env.DB.prepare('SELECT email FROM users WHERE id = ?').bind(id).first<{ email: string }>();
+  if (!row) return c.json({ error: 'ログインが必要です' }, 401);
+  return c.json({ email: row.email });
+});
+
+app.post('/api/account/password', async (c) => {
+  const id = await accountUserId(c);
+  if (!id) return c.json({ error: 'ログインが必要です' }, 401);
+  const body = await readJson(c);
+  const current = str(body.current_password, 200).normalize('NFKC');
+  const next = str(body.new_password, 200).normalize('NFKC');
+
+  const user = await c.env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(id).first<UserRow>();
+  if (!user) return c.json({ error: 'ログインが必要です' }, 401);
+  if (!c.env.PASSWORD_PEPPER) return c.json({ error: 'パスワード認証が無効です' }, 400);
+  if (!(await verifyPassword(c.env.PASSWORD_PEPPER, user.password_hash, current))) {
+    return c.json({ error: '現在のパスワードが違います' }, 400);
+  }
+  if (current === next) return c.json({ error: '今と同じパスワードは使えません' }, 400);
+  const problem = passwordProblem(next, user.email);
+  if (problem) return c.json({ error: problem }, 400);
+
+  await updatePassword(c.env.DB, c.env.PASSWORD_PEPPER, id, next);
+  return c.json({ ok: true });
+});
+
+app.put('/api/settings', async (c) => {
+  const body = await readJson(c);
+  const patch: Partial<Settings> = {
+    company_name: str(body.company_name, 200),
+    address: str(body.address, 500),
+    tel: str(body.tel, 50),
+    email: str(body.email, 200),
+    registration_no: str(body.registration_no, 20),
+    bank_info: str(body.bank_info, 1000),
+    default_note: str(body.default_note, 2000),
+  };
+
+  const current = await repo.getSettings(c.env.DB);
+  for (const kind of ['logo', 'hanko'] as const) {
+    const key = `${kind}_file` as const;
+    const value = body[`${kind}_data_url`];
+    if (typeof value === 'string' && value.startsWith('data:')) {
+      const image = parseImageDataUrl(value);
+      const name = `${kind}.${image.ext}`;
+      await c.env.ASSETS_KV.put(imageKey(name), image.bytes);
+      if (current[key] && current[key] !== name) await c.env.ASSETS_KV.delete(imageKey(current[key]));
+      patch[key] = name;
+    } else if (value === null) {
+      if (current[key]) await c.env.ASSETS_KV.delete(imageKey(current[key]));
+      patch[key] = null;
+    }
+  }
+
+  return c.json(await repo.updateSettings(c.env.DB, patch));
+});
+
+app.get('/api/customers', async (c) =>
+  c.json(await repo.listCustomers(c.env.DB, c.req.query('include_archived') === '1')),
+);
+
+app.post('/api/customers', async (c) => {
+  const customer = normalizeCustomer(await readJson(c));
+  if (!customer.name) throw new HttpError(400, '顧客名を入力してください');
+  return c.json(await repo.createCustomer(c.env.DB, customer), 201);
+});
+
+app.put('/api/customers/:id', async (c) => {
+  const body = await readJson(c);
+  const patch: Record<string, string | number> = {};
+  for (const key of ['name', 'department', 'honorific', 'postal_code', 'address', 'email'] as const) {
+    if (body[key] !== undefined) patch[key] = str(body[key], 500);
+  }
+  if (body.is_archived !== undefined) patch.is_archived = int(body.is_archived) ? 1 : 0;
+  if (patch.name === '') throw new HttpError(400, '顧客名を入力してください');
+  const updated = await repo.updateCustomer(c.env.DB, int(c.req.param('id')), patch);
+  if (!updated) return c.json({ error: '顧客が見つかりません' }, 404);
+  return c.json(updated);
+});
+
+app.get('/api/items', async (c) => c.json(await repo.listItems(c.env.DB, c.req.query('include_archived') === '1')));
+
+app.post('/api/items', async (c) => {
+  const body = await readJson(c);
+  const name = str(body.name, 300).trim();
+  if (!name) throw new HttpError(400, '品目名を入力してください');
+  const taxRate = int(body.tax_rate, 10);
+  return c.json(
+    await repo.createItem(c.env.DB, {
+      name,
+      unit: str(body.unit, 20),
+      unit_price: Math.min(MAX_UNIT_PRICE, Math.max(0, int(body.unit_price, 0))),
+      tax_rate: TAX_RATES.includes(taxRate) ? taxRate : 10,
+    }),
+    201,
+  );
+});
+
+app.put('/api/items/:id', async (c) => {
+  const body = await readJson(c);
+  const patch: Record<string, string | number> = {};
+  if (body.name !== undefined) patch.name = str(body.name, 300).trim();
+  if (body.unit !== undefined) patch.unit = str(body.unit, 20);
+  if (body.unit_price !== undefined) patch.unit_price = Math.max(0, int(body.unit_price, 0));
+  if (body.tax_rate !== undefined) {
+    const taxRate = int(body.tax_rate, 10);
+    patch.tax_rate = TAX_RATES.includes(taxRate) ? taxRate : 10;
+  }
+  if (body.is_archived !== undefined) patch.is_archived = int(body.is_archived) ? 1 : 0;
+  if (patch.name === '') throw new HttpError(400, '品目名を入力してください');
+  const updated = await repo.updateItem(c.env.DB, int(c.req.param('id')), patch);
+  if (!updated) return c.json({ error: '品目が見つかりません' }, 404);
+  return c.json(updated);
+});
+
+app.get('/api/invoices', async (c) =>
+  c.json(await repo.listInvoices(c.env.DB, str(c.req.query('q'), 100), str(c.req.query('status'), 10))),
+);
+
+app.post('/api/invoices', async (c) => c.json(await repo.createInvoice(c.env.DB), 201));
+
+app.post('/api/invoices/preview', async (c) => {
+  const draft = normalizeInvoice(await readJson(c));
+  if (!draft.number) draft.number = '（未採番）';
+  const settings = await repo.getSettings(c.env.DB);
+  const base = fontBase(c.env);
+  return c.json({
+    html: renderInvoiceHtml(draft, settings, { fontHref: base ? `${base}/noto.css` : undefined }),
+  });
+});
+
+app.get('/api/invoices/:id', async (c) => {
+  const invoice = await repo.getInvoice(c.env.DB, int(c.req.param('id')));
+  if (!invoice) return c.json({ error: '請求書が見つかりません' }, 404);
+  return c.json(invoice);
+});
+
+app.put('/api/invoices/:id', async (c) => {
+  const id = int(c.req.param('id'));
+  if (!(await repo.getInvoice(c.env.DB, id))) return c.json({ error: '請求書が見つかりません' }, 404);
+  const input = normalizeInvoice(await readJson(c));
+  if (!input.number) throw new HttpError(400, '請求書番号を入力してください');
+  try {
+    return c.json(await repo.saveInvoice(c.env.DB, id, input));
+  } catch (error) {
+    if (String(error).includes('UNIQUE')) {
+      return c.json({ error: `請求書番号 ${input.number} は既に使われています` }, 409);
+    }
+    throw error;
+  }
+});
+
+app.post('/api/invoices/:id/duplicate', async (c) => {
+  const copy = await repo.duplicateInvoice(c.env.DB, int(c.req.param('id')));
+  if (!copy) return c.json({ error: '請求書が見つかりません' }, 404);
+  return c.json(copy, 201);
+});
+
+app.delete('/api/invoices/:id', async (c) => {
+  if (!(await repo.deleteInvoice(c.env.DB, int(c.req.param('id'))))) {
+    return c.json({ error: '請求書が見つかりません' }, 404);
+  }
+  return c.body(null, 204);
+});
+
+app.post('/api/invoices/:id/pdf', async (c) => {
+  const id = int(c.req.param('id'));
+  const invoice = await repo.getInvoice(c.env.DB, id);
+  if (!invoice) return c.json({ error: '請求書が見つかりません' }, 404);
+  if (!invoice.customer.name.trim()) return c.json({ error: '宛名を入力してください' }, 400);
+  if (!invoice.lines.length) return c.json({ error: '明細を1行以上入力してください' }, 400);
+
+  const settings = await repo.getSettings(c.env.DB);
+  const [logoUrl, hankoUrl] = await Promise.all([
+    settings.logo_file ? imageDataUrl(c.env, settings.logo_file) : Promise.resolve(null),
+    settings.hanko_file ? imageDataUrl(c.env, settings.hanko_file) : Promise.resolve(null),
+  ]);
+  const base = fontBase(c.env);
+
+  // PDF のページは Access の外から取得できないため、画像は data URL で埋め込む。
+  const html = renderInvoiceHtml(invoice, settings, {
+    logoUrl,
+    hankoUrl,
+    fontHref: base ? `${base}/noto.css` : undefined,
+  });
+  const pdf = await renderPdf(html, c.env);
+
+  if (invoice.status !== 'issued') await repo.setInvoiceStatus(c.env.DB, id, 'issued');
+
+  const fileName = safeFileName(`請求書_${invoice.number}_${invoice.customer.name}.pdf`);
+  return new Response(pdf, {
+    headers: {
+      'Content-Type': 'application/pdf',
+      'Content-Disposition': `attachment; filename="invoice-${safeFileName(invoice.number)}.pdf"; filename*=UTF-8''${encodeURIComponent(fileName)}`,
+      'Content-Length': String(pdf.byteLength),
+    },
+  });
+});
+
+/** ロゴ・印影の配信（KV）。該当しないパスは Static Assets（React のJS/CSS）へ流す。 */
+app.get('/assets/:name', async (c) => {
+  const name = c.req.param('name');
+  if (!/^(logo|hanko)\.(png|jpg)$/.test(name)) return c.env.ASSETS.fetch(c.req.raw);
+  const bytes = (await c.env.ASSETS_KV.get(imageKey(name), 'arrayBuffer')) as ArrayBuffer | null;
+  if (!bytes) return c.env.ASSETS.fetch(c.req.raw);
+  return new Response(bytes, {
+    headers: { 'Content-Type': contentTypeOf(name), 'Cache-Control': 'private, max-age=300' },
+  });
+});
+
+// 静的な画面（React）は Static Assets から返す。ここまで来たものは SPA のルート。
+app.get('*', async (c) => c.env.ASSETS.fetch(c.req.raw));
+
+app.notFound((c) => c.json({ error: 'not found' }, 404));
+
+app.onError((error, c) => {
+  if (error instanceof HttpError) return c.json({ error: error.message }, error.status as 400);
+  if (error instanceof PdfUnavailableError) return c.json({ error: error.message }, 503);
+  console.error(error);
+  return c.json({ error: error instanceof Error ? error.message : 'サーバーエラー' }, 500);
+});
+
+export default {
+  fetch: app.fetch,
+} satisfies ExportedHandler<Env>;

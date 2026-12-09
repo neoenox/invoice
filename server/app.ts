@@ -27,6 +27,25 @@ import {
 import { renderInvoiceHtml } from './template';
 
 const TAX_RATES = [10, 8, 0];
+const MAX_LINES = 300;
+const MAX_QUANTITY_MILLI = 999_999_999_000;
+const MAX_UNIT_PRICE = 999_999_999_999;
+/** 1行あたりの上限（数量×単価が安全整数域に収まることを保証する）。 */
+const MAX_LINE_AMOUNT = 999_999_999_999;
+
+/** ローカル待受URLのホスト部のみを許可する。DNSリバインディングとHost偽装の遮断を兼ねる。 */
+const LOCAL_HOST = /^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$/i;
+
+/** HTTPステータスを伴う入力エラー。エラーミドルウェアで 4xx として返す。 */
+export class HttpError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'HttpError';
+  }
+}
 
 function str(value: unknown, maxLength = 2000): string {
   return typeof value === 'string' ? value.slice(0, maxLength) : '';
@@ -37,9 +56,23 @@ function int(value: unknown, fallback = 0): number {
   return Number.isFinite(parsed) ? Math.trunc(parsed) : fallback;
 }
 
+/** YYYY-MM-DD 形式かつ実在する日付か。2026-02-31 のような繰り上がりを拒否する。 */
+function isRealDate(text: string): boolean {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
+}
+
 function isoDate(value: unknown, fallback: string): string {
-  const text = str(value, 10);
-  return /^\d{4}-\d{2}-\d{2}$/.test(text) ? text : fallback;
+  const text = str(value, 10).trim();
+  if (!text) return fallback;
+  if (!isRealDate(text)) throw new HttpError(400, `日付が正しくありません: ${text}`);
+  return text;
 }
 
 function normalizeCustomer(raw: unknown): CustomerSnapshot {
@@ -56,16 +89,24 @@ function normalizeCustomer(raw: unknown): CustomerSnapshot {
 }
 
 function normalizeLines(raw: unknown): InvoiceLine[] {
-  const lines = Array.isArray(raw) ? raw.slice(0, 300) : [];
+  const lines = Array.isArray(raw) ? raw.slice(0, MAX_LINES) : [];
   return lines.map((entry) => {
     const line = (entry ?? {}) as Record<string, unknown>;
     const taxRate = int(line.tax_rate, 10);
+    const quantityMilli = Math.max(0, int(line.quantity_milli, 0));
+    const unitPrice = Math.max(0, int(line.unit_price, 0));
+    if (quantityMilli > MAX_QUANTITY_MILLI) throw new HttpError(400, '数量が大きすぎます');
+    if (unitPrice > MAX_UNIT_PRICE) throw new HttpError(400, '単価が大きすぎます');
+    // lineAmount は floor(quantityMilli * unitPrice / 1000)。積が安全整数域を超えると1円単位の誤差が出る。
+    if (quantityMilli * unitPrice > MAX_LINE_AMOUNT * 1000) {
+      throw new HttpError(400, '明細の金額が大きすぎます');
+    }
     return {
       item_id: line.item_id == null ? null : int(line.item_id),
       name: str(line.name, 300),
-      quantity_milli: Math.max(0, int(line.quantity_milli, 0)),
+      quantity_milli: quantityMilli,
       unit: str(line.unit, 20),
-      unit_price: Math.max(0, int(line.unit_price, 0)),
+      unit_price: unitPrice,
       tax_rate: TAX_RATES.includes(taxRate) ? taxRate : 10,
     };
   });
@@ -105,6 +146,33 @@ export interface AppContext {
   db: DatabaseSync;
 }
 
+/**
+ * 127.0.0.1 / localhost 以外の Host と、クロスサイト由来のリクエストを拒否する。
+ * ブラウザは same-origin の POST に Origin を付けるため、Origin の一致で CSRF を弾ける。
+ * curl やテストのように Origin / Sec-Fetch-Site を送らないクライアントは許可する。
+ */
+function localOnlyGuard(req: Request, res: Response, next: NextFunction): void {
+  const host = req.get('host') ?? '';
+  if (!LOCAL_HOST.test(host)) {
+    res.status(403).json({ error: 'ローカル以外からのアクセスは許可されていません' });
+    return;
+  }
+
+  const site = req.get('sec-fetch-site');
+  if (site && site !== 'same-origin' && site !== 'none') {
+    res.status(403).json({ error: 'クロスサイトからのリクエストは許可されていません' });
+    return;
+  }
+
+  const origin = req.get('origin');
+  if (origin && origin !== `http://${host}`) {
+    res.status(403).json({ error: 'クロスサイトからのリクエストは許可されていません' });
+    return;
+  }
+
+  next();
+}
+
 export function createApp(dataDir: string): AppContext {
   const db = openDb(dataDir);
   const assetsDir = path.join(dataDir, 'assets');
@@ -112,15 +180,12 @@ export function createApp(dataDir: string): AppContext {
   backupDaily(db, dataDir);
 
   const app = express();
+  app.use(localOnlyGuard);
   app.use(express.json({ limit: '12mb' }));
   app.use('/assets', express.static(assetsDir));
 
-  app.use(
-    '/fonts',
-    express.static(path.resolve('public/fonts'), {
-      setHeaders: (res) => res.setHeader('Access-Control-Allow-Origin', '*'),
-    }),
-  );
+  // フォントはヘッドレスブラウザが同一オリジンで読み込むため CORS ヘッダは付与しない。
+  app.use('/fonts', express.static(path.resolve('public/fonts')));
 
   app.get('/api/settings', (_req, res) => {
     res.json(getSettings(db));
@@ -196,7 +261,7 @@ export function createApp(dataDir: string): AppContext {
       createItem(db, {
         name,
         unit: str(body.unit, 20),
-        unit_price: Math.max(0, int(body.unit_price, 0)),
+        unit_price: Math.min(MAX_UNIT_PRICE, Math.max(0, int(body.unit_price, 0))),
         tax_rate: TAX_RATES.includes(taxRate) ? taxRate : 10,
       }),
     );
@@ -275,7 +340,8 @@ export function createApp(dataDir: string): AppContext {
     if (!invoice.lines.length) return res.status(400).json({ error: '明細を1行以上入力してください' });
 
     const html = renderInvoiceHtml(invoice, getSettings(db));
-    const baseUrl = `${req.protocol}://${req.get('host')}`;
+    // ホストは localOnlyGuard で検証済みだが、<base href> へ渡す前に二重に固定する。
+    const baseUrl = `http://${String(req.get('host'))}`;
     const pdf = await renderPdf(html, baseUrl);
 
     if (invoice.status !== 'issued') setInvoiceStatus(db, id, 'issued');
@@ -293,8 +359,9 @@ export function createApp(dataDir: string): AppContext {
   if (fs.existsSync(distDir)) app.use(express.static(distDir));
 
   app.use((error: Error, _req: Request, res: Response, _next: NextFunction) => {
-    console.error(error);
-    res.status(500).json({ error: error.message || 'サーバーエラー' });
+    const status = error instanceof HttpError ? error.status : 500;
+    if (status >= 500) console.error(error);
+    res.status(status).json({ error: status >= 500 ? error.message || 'サーバーエラー' : error.message });
   });
 
   return { app, db };

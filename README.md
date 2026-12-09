@@ -14,7 +14,7 @@
 
 手動で動かす場合:
 
-```
+```text
 npm install
 npm run build
 npm start
@@ -57,7 +57,7 @@ npm start
 
 ## 開発
 
-```
+```text
 npm run dev:server   # API + PDF生成 (8710)
 npm run dev:client   # Vite (5173)。/api・/assets・/fonts は 8710 へ proxy
 npm test             # 税計算の単体テスト + 実ChromeでのPDF生成・テキスト検証
@@ -80,3 +80,117 @@ npm run typecheck
 - 待受は `127.0.0.1` のみ。LANや外部からはアクセスできない
 - 認証はない（単一ユーザー・ローカル前提）
 - Chrome/Edge が見つからない場合は `CHROME_PATH` に実行ファイルのパスを設定する
+
+---
+
+# Cloudflare 版（無料枠・デプロイ済み）
+
+PCを起動していなくても、スマホや別のPCから使える。無料枠のみで稼働中。
+
+| | |
+|---|---|
+| URL | https://invoice.kaenozu.workers.dev |
+| ログイン | メールアドレス + パスワード（初回だけ `/setup` で登録） |
+| データ | D1 `invoice`（APAC） |
+| 画像 | KV `ASSETS_KV` |
+| フォント | https://invoice-fonts.kaenozu.workers.dev（Access対象外・CORS許可） |
+
+```text
+ブラウザ →[メール+パスワード]→ Worker "invoice"
+                          ├ D1        … 請求書・顧客・品目・設定・監査ログ
+                          ├ KV        … ロゴ・印影
+                          ├ Browser Rendering … PDF生成
+                          └ Static Assets … dist/
+```
+
+ローカル版（Express + SQLite）はそのまま残してある。`server/` がローカル版、`worker/` がCloudflare版で、`shared/` の計算ロジックと `server/template.ts` の帳票HTMLは両者が共有する。
+
+## 変更・再デプロイ
+
+```bash
+npm run typecheck
+npx vitest run
+npm run deploy          # ビルド → マイグレーション → デプロイ
+npm run deploy:fonts    # フォントを変えたときだけ
+npx wrangler tail       # 本番ログ
+```
+
+## サインイン
+
+サインイン画面はアプリ本体（React）にあり、`/api/auth/*` を叩く。
+
+| 画面 / API | 内容 |
+|---|---|
+| `#/` 未ログイン時 | サインイン画面（`src/pages/SignInPage.tsx`） |
+| 初回のみ | 初回登録画面（`src/pages/SignUpPage.tsx`）。`?token=<SETUP_TOKEN>` が必要 |
+| `GET /api/auth/status` | `{ hasUser, signedIn, email }` |
+| `POST /api/auth/login` | メール＋パスワード |
+| `POST /api/auth/signup` | 初回登録（ユーザーが0人のときだけ・トークン必要） |
+| `POST /api/auth/logout` | サインアウト（Cookie削除） |
+
+初回アクセス時は `https://<ホスト>/?token=<SETUP_TOKEN>` を開く。メールアドレスとパスワード（12文字以上）を登録すると、以降はサインイン画面から入る。ログイン状態は1端末30日間続く。
+
+- 画面左下の **アカウント** からメールアドレスの確認と **パスワード変更**、**サインアウト** ができる。
+- パスワードは `pbkdf2$sha256$<反復回数>$<salt>$<hash>` 形式で保存する（PBKDF2-SHA256 100,000回 + サーバー側の秘密 `PASSWORD_PEPPER` を前置）。反復回数は保存値に入っているので、将来増やしても既存ユーザーはログインできる。
+- パスワードの方針: 12文字以上 / メールアドレスを含むものは不可 / よく使われる文字列は不可 / 同一文字のみは不可。
+- ログイン失敗は 15分で8回まで（KV）。超えると一時ロック。
+- 全端末をログアウトさせたいときは `SESSION_SECRET` を入れ替える:
+
+```bash
+printf "$(node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))")" | npx wrangler secret put SESSION_SECRET
+```
+
+パスワードを忘れた・変えたい場合は `users` の行を消して、初回登録をやり直す:
+
+```bash
+npx wrangler d1 execute invoice --remote --command "DELETE FROM users"
+```
+
+## Cloudflare Access に切り替える（任意）
+
+パスワード方式より安全。ダッシュボード → Workers & Pages → `invoice` → Settings → Domains & Routes → **Enable Cloudflare Access** で自分のメールだけ許可し、`wrangler.jsonc` の `vars` に以下を設定して再デプロイすると、パスワード方式は自動的に無効になる（`worker/gate.ts` が Access 検出時に素通りする）。
+
+| 変数 | 値 |
+|---|---|
+| `TEAM_DOMAIN` | `https://<チーム名>.cloudflareaccess.com` |
+| `POLICY_AUD` | Accessアプリの Audience タグ |
+
+## ローカルで動かす
+
+```bash
+npm run db:local     # ローカルD1にスキーマ適用
+npm run dev:worker   # http://127.0.0.1:8787
+```
+
+## データ移行（ローカルの invoice.db から）
+
+```bash
+sqlite3 data/invoice.db .dump > dump.sql
+# dump.sql から BEGIN TRANSACTION / COMMIT / _cf_KV の行を削除してから
+npx wrangler d1 execute invoice --remote --file=dump.sql
+```text
+
+ロゴ・印影は設定画面から再アップロードする（KVに保存されるため、ローカルの `data/assets/` からはコピーされない）。
+
+## 無料枠の制限と対策
+
+| 項目 | 無料枠 | 対策 |
+|---|---|---|
+| PDF作成（Browser Rendering） | 1日10分 | 1枚5〜15秒。失敗時は再試行し、駄目なら503で案内（日本時間9時にリセット） |
+| CPU時間 | 1リクエスト 10ms | JSONは1MB、画像は200KBまでに制限 |
+| D1 | 500MB / 書込10万行/日 | 個人利用では十分 |
+| KV | 1GB | ロゴ・印影のみ |
+
+上限で困る場合のみ Workers Paid（月$5）にすると、CPU 5分・D1 10GB・ブラウザ時間も大幅に増える。
+
+## 監査ログ
+
+`saveInvoice` / `deleteInvoice` / 複製 / 発行時に `audit_log` テーブルへ変更前後を記録する（電子帳簿保存法の訂正・削除履歴用）。請求書を削除しても履歴は残る。
+
+## バックアップ
+
+D1 の Time Travel（Freeは7日）に加えて、必要なら:
+
+```bash
+npx wrangler d1 export invoice --remote --output=backup.sql
+```

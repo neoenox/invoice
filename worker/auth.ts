@@ -1,0 +1,118 @@
+import type { Env } from './env';
+
+/**
+ * Cloudflare Access の JWT（Cf-Access-Jwt-Assertion）を検証する。
+ * TEAM_DOMAIN / POLICY_AUD が未設定なら検証しない（ローカル開発・自分専用の一時確認用）。
+ *
+ * 署名は RS256。JWKS は `${TEAM_DOMAIN}/cdn-cgi/access/certs` から取得し、
+ * アイソレート内で1時間キャッシュする（依存パッケージを増やさないため WebCrypto で実装）。
+ */
+
+interface Jwk {
+  kid: string;
+  kty: string;
+  n: string;
+  e: string;
+  alg?: string;
+}
+
+interface AccessClaims {
+  aud?: string | string[];
+  iss?: string;
+  exp?: number;
+  nbf?: number;
+  email?: string;
+}
+
+let keyCache: { keys: Jwk[]; fetchedAt: number } | null = null;
+
+function decodeBase64Url(input: string): Uint8Array<ArrayBuffer> {
+  const base64 = input.replace(/-/g, '+').replace(/_/g, '/');
+  const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4);
+  const binary = atob(padded);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+  return bytes;
+}
+
+function decodeJson<T>(input: string): T {
+  return JSON.parse(new TextDecoder().decode(decodeBase64Url(input))) as T;
+}
+
+async function getKeys(teamDomain: string): Promise<Jwk[]> {
+  if (keyCache && Date.now() - keyCache.fetchedAt < 3600_000) return keyCache.keys;
+  const response = await fetch(`${teamDomain}/cdn-cgi/access/certs`);
+  if (!response.ok) throw new Error(`Access の公開鍵を取得できませんでした (${response.status})`);
+  const body = (await response.json()) as { keys?: Jwk[] };
+  const keys = body.keys ?? [];
+  keyCache = { keys, fetchedAt: Date.now() };
+  return keys;
+}
+
+export interface AuthResult {
+  ok: boolean;
+  email?: string;
+  reason?: string;
+}
+
+export async function verifyAccess(request: Request, env: Env): Promise<AuthResult> {
+  const teamDomain = env.TEAM_DOMAIN?.replace(/\/$/, '');
+  const audience = env.POLICY_AUD;
+  if (!teamDomain || !audience) return { ok: true, reason: 'auth disabled' };
+
+  const token = request.headers.get('Cf-Access-Jwt-Assertion');
+  if (!token) return { ok: false, reason: 'no token' };
+
+  const parts = token.split('.');
+  if (parts.length !== 3) return { ok: false, reason: 'malformed token' };
+  const [headerPart, payloadPart, signaturePart] = parts as [string, string, string];
+
+  let header: { kid?: string; alg?: string };
+  let claims: AccessClaims;
+  try {
+    header = decodeJson<{ kid?: string; alg?: string }>(headerPart);
+    claims = decodeJson<AccessClaims>(payloadPart);
+  } catch {
+    return { ok: false, reason: 'malformed token' };
+  }
+  if (header.alg !== 'RS256') return { ok: false, reason: 'unexpected alg' };
+
+  const now = Math.floor(Date.now() / 1000);
+  if (typeof claims.exp === 'number' && claims.exp < now) return { ok: false, reason: 'expired' };
+  if (typeof claims.nbf === 'number' && claims.nbf > now + 60) return { ok: false, reason: 'not yet valid' };
+  if (claims.iss && claims.iss !== teamDomain) return { ok: false, reason: 'bad issuer' };
+
+  let audiences: string[] = [];
+  if (Array.isArray(claims.aud)) {
+    audiences = claims.aud;
+  } else if (claims.aud) {
+    audiences = [claims.aud];
+  }
+  if (!audiences.includes(audience)) return { ok: false, reason: 'bad audience' };
+
+  let keys: Jwk[];
+  try {
+    keys = await getKeys(teamDomain);
+  } catch {
+    return { ok: false, reason: 'certs unavailable' };
+  }
+  const jwk = keys.find((key) => key.kid === header.kid) ?? keys[0];
+  if (!jwk) return { ok: false, reason: 'no key' };
+
+  const key = await crypto.subtle.importKey(
+    'jwk',
+    { kty: 'RSA', n: jwk.n, e: jwk.e, alg: 'RS256', ext: true },
+    { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
+    false,
+    ['verify'],
+  );
+
+  const valid = await crypto.subtle.verify(
+    'RSASSA-PKCS1-v1_5',
+    key,
+    decodeBase64Url(signaturePart),
+    new TextEncoder().encode(`${headerPart}.${payloadPart}`),
+  );
+
+  return valid ? { ok: true, email: claims.email } : { ok: false, reason: 'bad signature' };
+}

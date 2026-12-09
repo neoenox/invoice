@@ -8,6 +8,17 @@ import type {
   Settings,
 } from '../shared/types';
 
+/** API のエラー。`status` には HTTP ステータスが入る（401 でサインイン画面へ戻すため）。 */
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+    this.name = 'ApiError';
+  }
+}
+
 async function request<T>(url: string, init: RequestInit = {}): Promise<T> {
   const response = await fetch(url, {
     headers: { 'Content-Type': 'application/json' },
@@ -21,13 +32,35 @@ async function request<T>(url: string, init: RequestInit = {}): Promise<T> {
     } catch {
       /* レスポンスがJSONでない場合はステータスのまま */
     }
-    throw new Error(message);
+    if (response.status === 401) window.dispatchEvent(new Event('invoice:unauthorized'));
+    throw new ApiError(message, response.status);
   }
   if (response.status === 204) return undefined as T;
   return (await response.json()) as T;
 }
 
 export const api = {
+  authStatus: () =>
+    request<{ hasUser: boolean; signedIn: boolean; email: string | null }>('/api/auth/status'),
+  signIn: (email: string, password: string) =>
+    request<{ ok: boolean; email: string }>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ email, password }),
+    }),
+  signUp: (email: string, password: string, token: string) =>
+    request<{ ok: boolean; email: string }>('/api/auth/signup', {
+      method: 'POST',
+      body: JSON.stringify({ email, password, token }),
+    }),
+  signOut: () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
+
+  getAccount: () => request<{ email: string }>('/api/account'),
+  changePassword: (current: string, next: string) =>
+    request<{ ok: boolean }>('/api/account/password', {
+      method: 'POST',
+      body: JSON.stringify({ current_password: current, new_password: next }),
+    }),
+
   getSettings: () => request<Settings>('/api/settings'),
   saveSettings: (body: Record<string, unknown>) =>
     request<Settings>('/api/settings', { method: 'PUT', body: JSON.stringify(body) }),
