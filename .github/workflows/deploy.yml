@@ -25,7 +25,9 @@ jobs:
           cache: npm
 
       - name: Install
-        run: npm ci
+        # Windows で作った package-lock.json には Linux 用のネイティブ依存が入らず
+        # `npm ci` が失敗する（npm の optional deps 既知不具合）。ここでは npm install を使う。
+        run: npm install --no-audit --no-fund
 
       - name: Typecheck
         run: npm run typecheck
