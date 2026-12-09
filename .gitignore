@@ -9,3 +9,4 @@ tmp-*.mjs
 tmp-*.ts
 verify-out.txt
 shot-*.png
+export-sample.csv
