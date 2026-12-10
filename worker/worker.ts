@@ -551,22 +551,51 @@ app.put('/api/settings', async (c) => {
 
   const owner = (await accountUserId(c))!;
   const current = await repo.getSettings(c.env.DB, owner);
+  /** 新しく置いた画像（D1 が失敗したら片付ける）。 */
+  const uploaded: { name: string; previous: string | null }[] = [];
+  /** D1 の更新が確定してから消す旧画像。 */
+  const stale: string[] = [];
+
   for (const kind of ['logo', 'hanko'] as const) {
     const key = `${kind}_file` as const;
     const value = body[`${kind}_data_url`];
+    const previous = current[key];
     if (typeof value === 'string' && value.startsWith('data:')) {
       const image = parseImageDataUrl(value);
       const name = `${kind}.${image.ext}`;
+      // 新しい画像を先に置く。旧画像は D1 の更新が通るまで消さない（拡張子が変わる差し替え対策）。
       await c.env.ASSETS_KV.put(imageKey(owner, name), image.bytes);
-      if (current[key] && current[key] !== name) await c.env.ASSETS_KV.delete(imageKey(owner, current[key]));
+      uploaded.push({ name, previous });
       patch[key] = name;
+      if (previous && previous !== name) stale.push(previous);
     } else if (value === null) {
-      if (current[key]) await c.env.ASSETS_KV.delete(imageKey(owner, current[key]));
       patch[key] = null;
+      if (previous) stale.push(previous);
     }
   }
 
-  return c.json(await repo.updateSettings(c.env.DB, owner, patch, await actorEmail(c)));
+  let updated: Settings;
+  try {
+    updated = await repo.updateSettings(c.env.DB, owner, patch, await actorEmail(c));
+  } catch (error) {
+    // D1 が失敗したら、置いたばかりの新しい画像を片付ける（旧画像はそのまま）。
+    // 同じファイル名（同じ拡張子）への差し替えは上書き済みなので、旧画像の内容までは戻せない。
+    for (const entry of uploaded) {
+      if (entry.previous !== entry.name) {
+        await c.env.ASSETS_KV.delete(imageKey(owner, entry.name)).catch(() => undefined);
+      }
+    }
+    throw error;
+  }
+
+  // D1 の参照が切り替わってから旧画像を消す。失敗しても参照先は新しい画像/なしなので、孤児として残るだけ。
+  for (const name of new Set(stale)) {
+    await c.env.ASSETS_KV.delete(imageKey(owner, name)).catch((error: unknown) => {
+      console.error(`旧画像を削除できませんでした: ${imageKey(owner, name)}`, error);
+    });
+  }
+
+  return c.json(updated);
 });
 
 app.get('/api/customers', async (c) =>
