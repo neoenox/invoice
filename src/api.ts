@@ -155,12 +155,13 @@ export const api = {
   preview: (body: InvoiceInput) =>
     request<{ html: string }>('/api/invoices/preview', { method: 'POST', body: JSON.stringify(body) }),
 
-  exportInvoicesCsv: async (query: string, status: string): Promise<{ blob: Blob; filename: string }> => {
+  /** 一覧の「Excel出力」。検索・絞り込みを引き継いだ `.xlsx` をダウンロードする。 */
+  exportInvoicesXlsx: async (query: string, status: string): Promise<{ blob: Blob; filename: string }> => {
     const params = new URLSearchParams();
     if (query) params.set('q', query);
     if (status) params.set('status', status);
     const suffix = params.toString();
-    const response = await fetch(`/api/invoices/export${suffix ? `?${suffix}` : ''}`);
+    const response = await fetch(`/api/invoices/export.xlsx${suffix ? `?${suffix}` : ''}`);
     if (!response.ok) {
       let message = `${response.status} ${response.statusText}`;
       try {
@@ -175,7 +176,7 @@ export const api = {
     const encoded = /filename\*=UTF-8''([^;]+)/i.exec(disposition);
     return {
       blob: await response.blob(),
-      filename: encoded?.[1] ? decodeURIComponent(encoded[1]) : 'invoices.csv',
+      filename: encoded?.[1] ? decodeURIComponent(encoded[1]) : 'invoices.xlsx',
     };
   },
 

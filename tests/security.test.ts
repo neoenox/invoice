@@ -159,3 +159,26 @@ describe('一覧検索', () => {
     expect(await search('5_')).toHaveLength(0);
   });
 });
+
+describe('Excel出力', () => {
+  it('GET /api/invoices/export.xlsx が .xlsx（ZIP）を返す', async () => {
+    const invoice = await createInvoice();
+    const saved = await fetch(`${base}/api/invoices/${invoice.id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(invoiceBody(invoice.number, { customer: { name: '株式会社エクセル', honorific: '御中' } })),
+    });
+    expect(saved.status).toBe(200);
+
+    const response = await fetch(`${base}/api/invoices/export.xlsx`);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toBe(
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    );
+
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    expect([...bytes.subarray(0, 4)]).toEqual([0x50, 0x4b, 0x03, 0x04]);
+    // 無圧縮（STORE）なので、シート XML は応答バイト列にそのまま現れる。
+    expect(new TextDecoder().decode(bytes)).toContain('株式会社エクセル');
+  });
+});

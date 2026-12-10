@@ -2,7 +2,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import type { DatabaseSync } from 'node:sqlite';
+import { formatQuantity, todayISO } from '../shared/calc';
 import type { Settings } from '../shared/types';
+import { createXlsx } from '../shared/xlsx';
+import type { XlsxCell } from '../shared/xlsx';
 import {
   MAX_ITEM_NAME,
   MAX_ITEM_UNIT,
@@ -26,6 +29,7 @@ import {
   createItem,
   deleteInvoice,
   duplicateInvoice,
+  exportRows,
   getInvoice,
   getSettings,
   listCustomers,
@@ -199,6 +203,39 @@ export function createApp(dataDir: string): AppContext {
     const draft = normalizeInvoice(req.body);
     if (!draft.number) draft.number = '（未採番）';
     res.json({ html: renderInvoiceHtml(draft, getSettings(db)) });
+  });
+
+  /** 一覧の「Excel出力」。worker と同じ `.xlsx` を、依存を増やさず組み立てて返す。 */
+  app.get('/api/invoices/export.xlsx', (req, res) => {
+    const rows: XlsxCell[][] = [
+      ['請求書番号', '顧客名', '発行日', '支払期限', '状態', '品目', '数量', '単位', '単価', '金額', '税率(%)'],
+    ];
+    for (const row of exportRows(db, str(req.query.q, 100), str(req.query.status, 10))) {
+      rows.push([
+        row.number,
+        row.customer_name,
+        row.issue_date,
+        row.due_date,
+        row.status === 'issued' ? '発行済み' : '下書き',
+        row.item_name,
+        Number(formatQuantity(row.quantity_milli)),
+        row.unit,
+        row.unit_price,
+        row.amount,
+        row.tax_rate,
+      ]);
+    }
+
+    const body = createXlsx(rows, '請求書一覧');
+    const stamp = todayISO().replace(/-/g, '');
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="invoices-${stamp}.xlsx"; filename*=UTF-8''${encodeURIComponent(`請求書一覧_${stamp}.xlsx`)}`,
+    );
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Content-Length', String(body.length));
+    res.end(Buffer.from(body));
   });
 
   app.get('/api/invoices/:id', (req, res) => {

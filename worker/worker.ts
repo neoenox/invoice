@@ -3,6 +3,8 @@ import type { Context } from 'hono';
 import { formatQuantity, todayISO } from '../shared/calc';
 import { csvCell } from '../shared/csv';
 import type { Settings } from '../shared/types';
+import { createXlsx } from '../shared/xlsx';
+import type { XlsxCell } from '../shared/xlsx';
 import {
   MAX_ITEM_NAME,
   MAX_ITEM_UNIT,
@@ -699,6 +701,48 @@ app.get('/api/invoices/export', async (c) => {
     headers: {
       'Content-Type': 'text/csv; charset=utf-8',
       'Content-Disposition': `attachment; filename="invoices-${stamp}.csv"; filename*=UTF-8''${encodeURIComponent(`請求書一覧_${stamp}.csv`)}`,
+      'Cache-Control': 'no-store',
+    },
+  });
+});
+
+/** 一覧の「Excel出力」。CSV と同じ列を、依存を増やさず組み立てた本物の .xlsx で返す。 */
+app.get('/api/invoices/export.xlsx', async (c) => {
+  const owner = await accountUserId(c);
+  if (!owner) return c.json({ error: 'ログインが必要です' }, 401);
+
+  const exported = await repo.exportRows(
+    c.env.DB,
+    owner,
+    str(c.req.query('q'), 100),
+    str(c.req.query('status'), 10),
+  );
+
+  const rows: XlsxCell[][] = [
+    ['請求書番号', '顧客名', '発行日', '支払期限', '状態', '品目', '数量', '単位', '単価', '金額', '税率(%)'],
+  ];
+  for (const row of exported) {
+    rows.push([
+      row.number,
+      row.customer_name,
+      row.issue_date,
+      row.due_date,
+      row.status === 'issued' ? '発行済み' : '下書き',
+      row.item_name,
+      Number(formatQuantity(row.quantity_milli)),
+      row.unit,
+      row.unit_price,
+      row.amount,
+      row.tax_rate,
+    ]);
+  }
+
+  const body = createXlsx(rows, '請求書一覧');
+  const stamp = todayISO().replace(/-/g, '');
+  return new Response(body, {
+    headers: {
+      'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'Content-Disposition': `attachment; filename="invoices-${stamp}.xlsx"; filename*=UTF-8''${encodeURIComponent(`請求書一覧_${stamp}.xlsx`)}`,
       'Cache-Control': 'no-store',
     },
   });
