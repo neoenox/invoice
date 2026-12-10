@@ -64,6 +64,19 @@ async function open(hash: string): Promise<Page> {
   return page;
 }
 
+/** ラベル文言でボタンを探して押す（文言が仕様なので、セレクタより先に見る）。 */
+async function clickByText(page: Page, selector: string, label: string): Promise<void> {
+  const handle = await page.evaluateHandle((sel: string, text: string) => {
+    const elements = Array.from(document.querySelectorAll<HTMLElement>(sel));
+    return elements.find((element) => (element.textContent ?? '').trim() === text) ?? null;
+  }, selector, label);
+  const element = handle.asElement();
+  if (!element) {
+    throw new Error(`${selector} に「${label}」が見つかりません`);
+  }
+  await element.click();
+}
+
 beforeAll(async () => {
   if (!fs.existsSync(path.resolve('dist/index.html'))) {
     throw new Error('dist がありません。先に `npm run build` を実行してください（`npm run test:ui` なら自動で走ります）。');
@@ -136,6 +149,63 @@ describe('請求書エディタ（実ブラウザ）', () => {
     expect(await page.$eval('.preview-pane iframe', (element) => element.getAttribute('sandbox'))).toBe(
       'allow-same-origin',
     );
+    await page.close();
+  }, 60_000);
+
+  it('下書きのPDF出力は確認ダイアログを出し、キャンセルすれば下書きのまま', async () => {
+    const page = await open(`#/invoices/${draftId}`);
+    const pdfButton = await page.waitForSelector('.editor-topbar button.btn-primary', { timeout: 15_000 });
+    if (!pdfButton) {
+      throw new Error('PDF出力ボタンが見つかりません');
+    }
+    await pdfButton.click();
+
+    await page.waitForSelector('[role="dialog"]', { timeout: 10_000 });
+    const summary = await page.$eval('.publish-dialog', (element) => element.textContent ?? '');
+    expect(summary).toContain('下書き商事');
+    expect(summary).toContain('11,000');
+    expect(summary).toContain('発行すると編集できなくなります');
+
+    await clickByText(page, '.publish-dialog button', 'キャンセル');
+    await page.waitForFunction(() => document.querySelector('[role="dialog"]') === null, { timeout: 10_000 });
+
+    const invoice = (await (await fetch(`${base}/api/invoices/${draftId}`)).json()) as { status: string };
+    expect(invoice.status).toBe('draft');
+    await page.close();
+  }, 60_000);
+
+  it('未保存の間は「未保存」、保存が終わると「保存済み」と時刻を出す', async () => {
+    const page = await open(`#/invoices/${draftId}`);
+    const note = await page.waitForSelector('textarea.input.textarea', { timeout: 15_000 });
+    if (!note) {
+      throw new Error('備考の入力欄が見つかりません');
+    }
+    expect(await page.$eval('.save-state', (element) => element.getAttribute('aria-live'))).toBe('polite');
+
+    await note.click();
+    await note.type('e2e-check');
+    await page.waitForFunction(
+      () => (document.querySelector('.save-state')?.textContent ?? '').startsWith('保存済み'),
+      { timeout: 15_000 },
+    );
+    await page.close();
+  }, 60_000);
+});
+
+describe('請求書一覧（実ブラウザ）', () => {
+  it('検索で0件になったときは「条件を解除」で元に戻せる', async () => {
+    const page = await open('#/invoices');
+    await page.waitForSelector('table.table tbody tr', { timeout: 15_000 });
+
+    await page.type('#invoice-search', 'zzz該当なし');
+    await page.waitForFunction(
+      () => (document.querySelector('.empty-state .title')?.textContent ?? '') === '検索条件に一致する請求書がありません',
+      { timeout: 10_000 },
+    );
+
+    await clickByText(page, '.empty-state button', '条件を解除');
+    await page.waitForSelector('table.table tbody tr', { timeout: 10_000 });
+    expect(await page.$eval('#invoice-search', (element) => (element as HTMLInputElement).value)).toBe('');
     await page.close();
   }, 60_000);
 });

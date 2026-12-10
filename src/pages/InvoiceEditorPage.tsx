@@ -1,5 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { formatMoney, lineAmount, parseQuantity } from '../../shared/calc';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+} from 'react';
+import { formatDateJa, formatMoney, lineAmount, parseQuantity } from '../../shared/calc';
 import type { Customer, Item } from '../../shared/types';
 import { MAX_LINES, TAX_CATEGORIES } from '../../shared/validate';
 import { api } from '../api';
@@ -15,12 +22,19 @@ function quantityErrorMessage(index: number): string {
   return `数量は数字（小数3桁まで）で入力してください（${index + 1}行目）`;
 }
 
-function SaveState({ state, savedAt }: { state: string; savedAt: string }) {
-  if (state === 'saving') return <span className="save-state saving">保存中…</span>;
-  if (state === 'error') return <span className="save-state error">保存に失敗しました</span>;
-  if (state === 'invalid') return <span className="save-state error">未保存（数量を確認）</span>;
-  if (state === 'saved') return <span className="save-state">保存済み {savedAt}</span>;
-  return <span className="save-state" />;
+/** 保存の状態は読み上げ対象にする（自動保存なので、目で追えない利用者にも伝える）。 */
+function SaveState({ state, savedAt, unsaved }: { state: string; savedAt: string; unsaved: boolean }) {
+  let text = '';
+  if (state === 'saving') text = '保存中…';
+  else if (state === 'error') text = '保存に失敗しました';
+  else if (state === 'invalid') text = '未保存（数量を確認）';
+  else if (unsaved) text = '未保存';
+  else if (state === 'saved') text = `保存済み ${savedAt}`;
+  return (
+    <span className={state === 'error' || state === 'invalid' ? 'save-state error' : 'save-state'} aria-live="polite">
+      {text}
+    </span>
+  );
 }
 
 export function InvoiceEditorPage({ id }: { id: number }) {
@@ -31,7 +45,12 @@ export function InvoiceEditorPage({ id }: { id: number }) {
   const [error, setError] = useState('');
   const [saveState, setSaveState] = useState('idle');
   const [savedAt, setSavedAt] = useState('');
+  /** 入力が変わってから保存が終わるまでの間 true（離脱警告と「未保存」表示に使う）。 */
+  const [unsaved, setUnsaved] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const pdfButtonRef = useRef<HTMLButtonElement>(null);
+  const cancelButtonRef = useRef<HTMLButtonElement>(null);
   /** スマホ幅で「入力」と「プレビュー」を切り替える（PCでは常に両方表示）。 */
   const [pane, setPane] = useState<'form' | 'preview'>('form');
   const skipSave = useRef(true);
@@ -72,6 +91,7 @@ export function InvoiceEditorPage({ id }: { id: number }) {
           revisionRef.current = saved.revision ?? revisionRef.current;
           setSavedAt(new Date().toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' }));
           setSaveState('saved');
+          setUnsaved(false);
           setError('');
           return true;
         } catch (cause) {
@@ -93,6 +113,7 @@ export function InvoiceEditorPage({ id }: { id: number }) {
       skipSave.current = false;
       return;
     }
+    setUnsaved(true);
     // 不正な数量を 0 で上書き保存しないよう、保存を呼ばずにエラー表示へ切り替える。
     const invalid = invalidQuantityLines(draft);
     if (invalid.length) {
@@ -118,6 +139,34 @@ export function InvoiceEditorPage({ id }: { id: number }) {
       clearTimeout(timer);
     };
   }, [draft]);
+
+  /** 未保存や保存失敗のまま閉じられないようにする（ブラウザの確認ダイアログ）。 */
+  useEffect(() => {
+    if (!unsaved && saveState !== 'error' && saveState !== 'invalid') return;
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [unsaved, saveState]);
+
+  /** 発行前確認: 開いたら「キャンセル」、閉じたら元の「PDF出力」にフォーカスを戻す。 */
+  useEffect(() => {
+    if (!confirming) return;
+    cancelButtonRef.current?.focus();
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setConfirming(false);
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('keydown', onKeyDown);
+      pdfButtonRef.current?.focus();
+    };
+  }, [confirming]);
 
   const totals = useMemo(() => (draft ? draftTotals(draft) : null), [draft]);
 
@@ -235,20 +284,28 @@ export function InvoiceEditorPage({ id }: { id: number }) {
       setError((cause as Error).message);
     } finally {
       setExporting(false);
+      // 確認ダイアログは閉じる（失敗時は背後のエラーバナーを読めるようにする）。
+      setConfirming(false);
     }
+  };
+
+  /** 未保存のまま「← 一覧」で抜けると入力が消えるので、遷移前に確認する。 */
+  const guardLeave = (event: ReactMouseEvent<HTMLAnchorElement>) => {
+    if (!unsaved && saveState !== 'error' && saveState !== 'invalid') return;
+    if (!window.confirm('保存できていない変更があります。移動しますか？')) event.preventDefault();
   };
 
   return (
     <div className="editor-shell">
       <div className="editor-topbar">
-        <a className="back" href="#/invoices">
+        <a className="back" href="#/invoices" onClick={guardLeave}>
           ← 一覧
         </a>
         <span className="editor-title">{draft.number}</span>
         <span className={draft.status === 'issued' ? 'badge badge-issued' : 'badge'}>
           {draft.status === 'issued' ? '発行済み' : '下書き'}
         </span>
-        <SaveState state={saveState} savedAt={savedAt} />
+        {!isIssued && <SaveState state={saveState} savedAt={savedAt} unsaved={unsaved} />}
         <div className="pane-switch" role="tablist" aria-label="表示の切替">
           <button
             type="button"
@@ -270,9 +327,10 @@ export function InvoiceEditorPage({ id }: { id: number }) {
           </button>
         </div>
         <button
+          ref={pdfButtonRef}
           type="button"
           className="btn btn-primary"
-          onClick={exportPdf}
+          onClick={() => setConfirming(true)}
           disabled={exporting || !canExport}
           title={canExport ? '' : exportBlockedReason}
         >
@@ -283,7 +341,23 @@ export function InvoiceEditorPage({ id }: { id: number }) {
       {isIssued && (
         <div className="lock-banner">発行済みのため変更できません。訂正する場合は一覧から複製してください。</div>
       )}
-      {error && <div className="error-banner">{error}</div>}
+      {error && (
+        <div className="error-banner">
+          <span>{error}</span>
+          {saveState === 'error' && !invalidQuantity.length && (
+            <button
+              type="button"
+              className="btn btn-small"
+              onClick={() => {
+                const current = draftRef.current;
+                if (current) void save(current);
+              }}
+            >
+              再試行
+            </button>
+          )}
+        </div>
+      )}
 
       <div className={`editor-body pane-${pane}`}>
         <fieldset className="editor-form" disabled={isIssued}>
@@ -563,6 +637,66 @@ export function InvoiceEditorPage({ id }: { id: number }) {
           <PreviewPane html={html} />
         </div>
       </div>
+
+      {confirming && totals && (
+        <div className="dialog-backdrop">
+          <div className="publish-dialog" role="dialog" aria-modal="true" aria-labelledby="publish-title">
+            <h2 id="publish-title">この内容で発行しますか？</h2>
+            <dl className="publish-summary">
+              <div>
+                <dt>宛先</dt>
+                <dd>
+                  {draft.customer.name} {draft.customer.honorific}
+                </dd>
+              </div>
+              <div>
+                <dt>請求書番号</dt>
+                <dd>{draft.number}</dd>
+              </div>
+              <div>
+                <dt>発行日</dt>
+                <dd>{formatDateJa(draft.issue_date)}</dd>
+              </div>
+              <div>
+                <dt>支払期限</dt>
+                <dd>{formatDateJa(draft.due_date)}</dd>
+              </div>
+              <div>
+                <dt>小計</dt>
+                <dd>¥{formatMoney(totals.subtotal)}</dd>
+              </div>
+              {totals.taxGroups
+                .filter((group) => group.rate > 0)
+                .map((group) => (
+                  <div key={group.rate}>
+                    <dt>消費税 {group.rate}%</dt>
+                    <dd>¥{formatMoney(group.tax)}</dd>
+                  </div>
+                ))}
+              <div className="grand">
+                <dt>合計</dt>
+                <dd>¥{formatMoney(totals.total)}</dd>
+              </div>
+            </dl>
+            <p className="publish-note">
+              発行すると編集できなくなります。訂正は複製して新しい請求書を作ります。
+            </p>
+            <div className="dialog-actions">
+              <button ref={cancelButtonRef} type="button" className="btn" onClick={() => setConfirming(false)}>
+                キャンセル
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => void exportPdf()}
+                disabled={exporting}
+              >
+                {exporting ? 'PDF生成中…' : '発行してPDFを保存'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

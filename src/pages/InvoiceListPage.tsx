@@ -76,6 +76,13 @@ export function InvoiceListPage({ go }: { go: (hash: string) => void }) {
     }
   };
 
+  /** 検索条件が入っているか（0件のとき「未作成」と「該当なし」を区別する）。 */
+  const hasFilter = query.trim() !== '' || status !== '';
+  const resetFilter = () => {
+    setQuery('');
+    setStatus('');
+  };
+
   return (
     <div className="page">
       <header className="page-head">
@@ -94,13 +101,25 @@ export function InvoiceListPage({ go }: { go: (hash: string) => void }) {
       </header>
 
       <div className="toolbar">
+        <label className="sr-only" htmlFor="invoice-search">
+          請求書を検索
+        </label>
         <input
+          id="invoice-search"
           className="input search"
           placeholder="請求書番号・顧客名で検索"
           value={query}
           onChange={(event) => setQuery(event.target.value)}
         />
-        <select className="input" value={status} onChange={(event) => setStatus(event.target.value)}>
+        <label className="sr-only" htmlFor="invoice-status">
+          状態で絞り込む
+        </label>
+        <select
+          id="invoice-status"
+          className="input"
+          value={status}
+          onChange={(event) => setStatus(event.target.value)}
+        >
           <option value="">すべて</option>
           <option value="draft">下書き</option>
           <option value="issued">発行済み</option>
@@ -111,16 +130,27 @@ export function InvoiceListPage({ go }: { go: (hash: string) => void }) {
 
       {!rows.length && !loading && (
         <div className="card">
-          <div className="empty-state">
-            <div className="icon">＋</div>
-            <div className="title">まだ請求書がありません</div>
-            <div className="desc">
-              右上の「＋ 新規作成」から作成できます。顧客と品目を登録しておくと、入力が数タップで済みます。
+          {hasFilter ? (
+            <div className="empty-state">
+              <div className="icon">?</div>
+              <div className="title">検索条件に一致する請求書がありません</div>
+              <div className="desc">検索語や状態の絞り込みを変えるか、条件を解除してください。</div>
+              <button type="button" className="btn" onClick={resetFilter}>
+                条件を解除
+              </button>
             </div>
-            <button type="button" className="btn btn-primary" onClick={() => go('#/invoices/new')}>
-              ＋ 新規作成
-            </button>
-          </div>
+          ) : (
+            <div className="empty-state">
+              <div className="icon">＋</div>
+              <div className="title">まだ請求書がありません</div>
+              <div className="desc">
+                右上の「＋ 新規作成」から作成できます。顧客と品目を登録しておくと、入力が数タップで済みます。
+              </div>
+              <button type="button" className="btn btn-primary" onClick={() => go('#/invoices/new')}>
+                ＋ 新規作成
+              </button>
+            </div>
+          )}
         </div>
       )}
 
