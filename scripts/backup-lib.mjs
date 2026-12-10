@@ -86,8 +86,34 @@ export function kvKeyToPath(key) {
   return segments.join(path.sep);
 }
 
+/**
+ * D1 の参照キー一覧（`{ key }[]`）から、空文字と null を除いて重複を消す。
+ * `SELECT … AS key` の結果をそのまま渡す想定（issue #43）。
+ */
+export function referencedKeys(rows) {
+  const keys = new Set();
+  for (const row of rows ?? []) {
+    const key = row?.key;
+    if (typeof key === 'string' && key !== '') keys.add(key);
+  }
+  return [...keys];
+}
+
+/**
+ * 参照キーと取得済みキーの差。`missing` は DB が参照するが KV に無いキー、
+ * `extra` は KV にあるが DB が参照しないキー。どちらもソートして返す。
+ */
+export function diffKeys(referenced, downloaded) {
+  const refs = new Set(referenced);
+  const got = new Set(downloaded);
+  return {
+    missing: [...refs].filter((key) => !got.has(key)).sort(),
+    extra: [...got].filter((key) => !refs.has(key)).sort(),
+  };
+}
+
 /** manifest.json の中身。パスはファイル名だけにして、環境依存を持ち込まない。 */
-export function buildManifest({ stamp, createdAt, d1, kv }) {
+export function buildManifest({ stamp, createdAt, d1, kv, consistency }) {
   return {
     version: 1,
     stamp,
@@ -105,6 +131,12 @@ export function buildManifest({ stamp, createdAt, d1, kv }) {
         bytes: entry.bytes,
         sha256: entry.sha256,
       })),
+    },
+    // 参照切れの記録（issue #43）。欠落キーを残しておくと、後から原因を追える。
+    consistency: {
+      referenced: consistency?.referenced ?? [],
+      missing: consistency?.missing ?? [],
+      extra: consistency?.extra ?? [],
     },
   };
 }

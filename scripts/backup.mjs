@@ -16,7 +16,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildManifest, formatStamp, isInside, isStale, kvKeyToPath, newestStamp, selectExpired } from './backup-lib.mjs';
+import { buildManifest, diffKeys, formatStamp, isInside, isStale, kvKeyToPath, newestStamp, referencedKeys, selectExpired } from './backup-lib.mjs';
 
 const ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const WRANGLER = path.join(ROOT, 'node_modules', 'wrangler', 'bin', 'wrangler.js');
@@ -134,6 +134,27 @@ function listKvKeys() {
   }
 }
 
+/** DB が参照する KV のキー（発行済み PDF・ロゴ・印影）。ダンプの SQL 解析はしない。 */
+const REFERENCED_KEYS_SQL = [
+  "SELECT issued_pdf_key AS key FROM invoices WHERE issued_pdf_key IS NOT NULL AND issued_pdf_key <> ''",
+  "UNION SELECT 'image/' || user_id || '/' || logo_file FROM user_settings WHERE logo_file IS NOT NULL AND logo_file <> ''",
+  "UNION SELECT 'image/' || user_id || '/' || hanko_file FROM user_settings WHERE hanko_file IS NOT NULL AND hanko_file <> ''",
+].join(' ');
+
+function referenceKeysArgs() {
+  return ['d1', 'execute', db, mode, '--json', '--command', REFERENCED_KEYS_SQL];
+}
+
+function queryReferencedKeys() {
+  const output = wrangler(referenceKeysArgs());
+  const parsed = JSON.parse(output.toString('utf8') || '[]');
+  const results = Array.isArray(parsed) ? parsed[0]?.results : null;
+  if (!Array.isArray(results)) {
+    throw new Error('D1 の参照キーを取得できませんでした（--json の結果に results がありません）');
+  }
+  return referencedKeys(results);
+}
+
 async function main() {
   if (!dryRun) fs.mkdirSync(kvDir, { recursive: true });
   console.log(`バックアップ先: ${targetDir}`);
@@ -142,6 +163,8 @@ async function main() {
   wrangler(['d1', 'export', db, mode, '--output', d1File, '-y']);
   if (dryRun) {
     console.log('[dry-run] KV はキーごとに `wrangler kv key get` で取得します');
+    console.log('[dry-run] 参照キーの問い合わせ（ダンプの解析はしない）:');
+    wrangler(referenceKeysArgs());
     return 0;
   }
   if (!fs.existsSync(d1File)) throw new Error(`D1 のエクスポートが作られませんでした: ${d1File}`);
@@ -168,11 +191,34 @@ async function main() {
   }
   console.log(`KV: ${kvFiles.length} 件`);
 
-  // 3. マニフェスト
-  const manifest = buildManifest({ stamp, createdAt: new Date().toISOString(), d1, kv: kvFiles });
+  // 3. 参照切れの検査（issue #43）。D1 が参照するキーが KV に取れているかを見る。
+  const referenced = queryReferencedKeys();
+  const { missing, extra } = diffKeys(
+    referenced,
+    kvFiles.map((entry) => entry.key),
+  );
+  console.log(`参照: ${referenced.length} 件 / 欠落: ${missing.length} 件`);
+
+  // 4. マニフェスト
+  const manifest = buildManifest({
+    stamp,
+    createdAt: new Date().toISOString(),
+    d1,
+    kv: kvFiles,
+    consistency: { referenced, missing, extra },
+  });
   fs.writeFileSync(path.join(targetDir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
 
-  // 4. 保持数（今作ったものは消さない）
+  // 欠落はバックアップ中に DB が動いたか、KV のオブジェクトが消えている。
+  // manifest は残し（何が欠けたかを追える）、世代の削除より前に失敗させる。
+  if (missing.length > 0) {
+    throw new Error(
+      `バックアップ中に DB が更新され、KV に無い参照が ${missing.length} 件あります。` +
+        `もう一度実行してください（再実行しても欠ける場合は KV のオブジェクトが消えています: ${missing.slice(0, 5).join(', ')}）。`,
+    );
+  }
+
+  // 5. 保持数（今作ったものは消さない）
   const names = fs
     .readdirSync(outDir, { withFileTypes: true })
     .filter((entry) => entry.isDirectory())
@@ -185,7 +231,7 @@ async function main() {
 
   console.log(`完了: D1 ${d1.bytes} bytes / KV ${kvFiles.length} 件`);
 
-  // 5. 状態を残す（--check と障害調査用）
+  // 6. 状態を残す（--check と障害調査用）
   fs.writeFileSync(
     path.join(outDir, 'last-run.json'),
     `${JSON.stringify({ at: new Date().toISOString(), stamp, d1Bytes: d1.bytes, kvCount: kvFiles.length }, null, 2)}\n`,

@@ -33,9 +33,13 @@ jobs:
         # Linux でも `npm ci` で再現性のあるインストールができる（issue #18）。
         run: npm ci --no-audit --no-fund
 
-      - name: 依存の監査（レポートのみ）
-        continue-on-error: true
-        run: npm audit --audit-level=high
+      - name: 依存の監査（High/Critical は失敗）
+        # レジストリ障害で「脆弱性なし」に見えるのを避けるため、`|| true` で audit 自体の
+        # 終了コードは捨て、結果の JSON だけをゲートに渡す。例外は
+        # security/audit-allowlist.json に理由・期限つきで書く（issue #49）。
+        run: |
+          npm audit --json > audit.json || true
+          node scripts/audit-gate.mjs audit.json
 
       - name: Typecheck
         run: npm run typecheck
