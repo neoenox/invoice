@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { computeTotals, monthEnd, nextInvoiceNumber, todayISO } from '../shared/calc';
+import { computeTotals, lineAmount, monthEnd, nextInvoiceNumber, todayISO } from '../shared/calc';
 import type {
   Customer,
   CustomerSnapshot,
@@ -363,6 +363,87 @@ export function listInvoices(db: DatabaseSync, query: string, status: string): I
       status: row.status,
       customer_name: customerName,
       total: totals.total,
+    };
+  });
+}
+
+export interface ExportRow {
+  number: string;
+  issue_date: string;
+  due_date: string;
+  status: string;
+  customer_name: string;
+  item_name: string;
+  quantity_milli: number;
+  unit: string;
+  unit_price: number;
+  amount: number;
+  tax_rate: number;
+  tax_category: string;
+}
+
+/**
+ * Excel 出力用に、明細1行＝1レコードで返す（`worker/repo.ts` の `exportRows` と同じ列）。
+ * フィルタ（検索語・状態）は一覧画面と同じ条件を使う。
+ */
+export function exportRows(db: DatabaseSync, query: string, status: string): ExportRow[] {
+  const where: string[] = [];
+  const params: string[] = [];
+  if (query) {
+    // % と _ は LIKE のワイルドカード。記号を含む検索語が全件一致にならないようエスケープする。
+    const pattern = `%${query.replace(/[\\%_]/g, (char) => `\\${char}`)}%`;
+    where.push("(i.number LIKE ? ESCAPE '\\' OR i.customer_json LIKE ? ESCAPE '\\')");
+    params.push(pattern, pattern);
+  }
+  if (status) {
+    where.push('i.status = ?');
+    params.push(status);
+  }
+
+  const sql = `SELECT i.number, i.issue_date, i.due_date, i.status, i.customer_json,
+                      l.name AS line_name, l.quantity_milli, l.unit, l.unit_price, l.tax_rate, l.tax_category
+               FROM invoices i
+               LEFT JOIN invoice_lines l ON l.invoice_id = i.id
+               ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
+               ORDER BY i.issue_date DESC, i.id DESC, l.position, l.id`;
+
+  // SAFETY: node:sqlite の all() は列名→値のオブジェクトを返す。SELECT の列と下の型は一致する。
+  const rows = db.prepare(sql).all(...params) as unknown as {
+    number: string;
+    issue_date: string;
+    due_date: string;
+    status: string;
+    customer_json: string;
+    line_name: string | null;
+    quantity_milli: number | null;
+    unit: string | null;
+    unit_price: number | null;
+    tax_rate: number | null;
+    tax_category: string | null;
+  }[];
+
+  return rows.map((row) => {
+    let customerName = '';
+    try {
+      customerName = (JSON.parse(row.customer_json) as CustomerSnapshot).name;
+    } catch {
+      customerName = '';
+    }
+    const quantityMilli = row.quantity_milli ?? 0;
+    const unitPrice = row.unit_price ?? 0;
+    return {
+      number: row.number,
+      issue_date: row.issue_date,
+      due_date: row.due_date,
+      status: row.status,
+      customer_name: customerName,
+      item_name: row.line_name ?? '',
+      quantity_milli: quantityMilli,
+      unit: row.unit ?? '',
+      unit_price: unitPrice,
+      amount: lineAmount(quantityMilli, unitPrice),
+      tax_rate: row.tax_rate ?? 0,
+      tax_category: row.tax_category ?? '',
     };
   });
 }

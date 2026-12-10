@@ -63,11 +63,11 @@ export function InvoiceListPage({ go }: { go: (hash: string) => void }) {
     }
   };
 
-  const exportCsv = async () => {
+  const exportXlsx = async () => {
     setError('');
     setExporting(true);
     try {
-      const { blob, filename } = await api.exportInvoicesCsv(query.trim(), status);
+      const { blob, filename } = await api.exportInvoicesXlsx(query.trim(), status);
       downloadBlob(blob, filename);
     } catch (cause) {
       setError((cause as Error).message);
@@ -91,7 +91,7 @@ export function InvoiceListPage({ go }: { go: (hash: string) => void }) {
           <p className="muted">{rows.length} 件</p>
         </div>
         <div className="head-actions">
-          <button type="button" className="btn" onClick={() => void exportCsv()} disabled={exporting || !rows.length}>
+          <button type="button" className="btn" onClick={() => void exportXlsx()} disabled={exporting || !rows.length}>
             {exporting ? '出力中…' : 'Excel出力'}
           </button>
           <button type="button" className="btn btn-primary" onClick={() => go('#/invoices/new')}>
