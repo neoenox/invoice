@@ -9,6 +9,12 @@
 /** `.xlsx` のセル値。文字列はインライン文字列、数値は数値セル、null は空セル。 */
 export type XlsxCell = string | number | null;
 
+/** シートの見た目の指定。省略すると Excel 既定の列幅になる。 */
+export interface XlsxOptions {
+  /** 1列目から順の列幅。指定しない列（undefined や 0 以下）は既定幅のまま。 */
+  columnWidths?: number[];
+}
+
 /** XML 1.0 で使えない制御文字（タブ・LF・CR を除く）。混ざると Excel がファイルを開けない。 */
 const INVALID_XML_CHARS = /[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g;
 /** Excel のシート名に使えない文字。 */
@@ -54,7 +60,19 @@ function cellXml(cell: XlsxCell, ref: string): string {
   return `<c r="${ref}" t="inlineStr"><is><t xml:space="preserve">${escapeXml(cell)}</t></is></c>`;
 }
 
-function sheetXml(rows: XlsxCell[][]): string {
+/** `<cols>` は `<sheetViews>` の後、`<sheetData>` の前に置く決まり。 */
+function colsXml(columnWidths: number[]): string {
+  const cols = columnWidths
+    .map((width, index) =>
+      Number.isFinite(width) && width > 0
+        ? `<col min="${index + 1}" max="${index + 1}" width="${width}" customWidth="1"/>`
+        : '',
+    )
+    .join('');
+  return cols ? `<cols>${cols}</cols>` : '';
+}
+
+function sheetXml(rows: XlsxCell[][], columnWidths: number[] = []): string {
   const sheetData = rows
     .map((row, rowIndex) => {
       const cells = row.map((cell, columnIndex) => cellXml(cell, `${columnName(columnIndex)}${rowIndex + 1}`)).join('');
@@ -69,6 +87,7 @@ function sheetXml(rows: XlsxCell[][]): string {
     '<sheetViews><sheetView workbookViewId="0">' +
     '<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>' +
     '</sheetView></sheetViews>' +
+    colsXml(columnWidths) +
     `<sheetData>${sheetData}</sheetData>` +
     '</worksheet>'
   );
@@ -208,14 +227,15 @@ function zip(parts: ZipPart[]): Uint8Array {
 /**
  * 表を `.xlsx` のバイト列にする。`rows[0]` を見出し行として固定表示する。
  * シート名は Excel の制約に合わせて無害化する（長すぎる・使えない文字は落とす）。
+ * 列幅は `options.columnWidths` で指定する（省略時は Excel 既定）。
  */
-export function createXlsx(rows: XlsxCell[][], sheetName = 'Sheet1'): Uint8Array {
+export function createXlsx(rows: XlsxCell[][], sheetName = 'Sheet1', options: XlsxOptions = {}): Uint8Array {
   const name = sanitizeSheetName(sheetName);
   return zip([
     { name: '[Content_Types].xml', data: ENCODER.encode(CONTENT_TYPES) },
     { name: '_rels/.rels', data: ENCODER.encode(ROOT_RELS) },
     { name: 'xl/workbook.xml', data: ENCODER.encode(workbookXml(name)) },
     { name: 'xl/_rels/workbook.xml.rels', data: ENCODER.encode(WORKBOOK_RELS) },
-    { name: 'xl/worksheets/sheet1.xml', data: ENCODER.encode(sheetXml(rows)) },
+    { name: 'xl/worksheets/sheet1.xml', data: ENCODER.encode(sheetXml(rows, options.columnWidths)) },
   ]);
 }

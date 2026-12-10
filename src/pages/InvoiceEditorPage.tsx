@@ -5,7 +5,6 @@ import {
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
-  type MouseEvent as ReactMouseEvent,
 } from 'react';
 import { formatDateJa, formatMoney, lineAmount, parseQuantity } from '../../shared/calc';
 import type { Customer, Item } from '../../shared/types';
@@ -17,6 +16,13 @@ import { draftTotals, emptyLine, invalidQuantityLines, toDraft, toPayload, type 
 
 const HONORIFICS = ['御中', '様'];
 const TAX_RATES = [10, 8, 0];
+
+/** 税率セレクトの表示（入れ子の三項を避ける）。 */
+function taxRateOptionLabel(rate: number): string {
+  if (rate === 8) return '8%（軽減）';
+  if (rate === 0) return '0%（非課税など）';
+  return `${rate}%`;
+}
 /** 入力/プレビューの並び順（←→ と Home / End の移動先に使う）。 */
 const PANES = ['form', 'preview'] as const;
 type Pane = (typeof PANES)[number];
@@ -55,6 +61,8 @@ export function InvoiceEditorPage({ id }: { id: number }) {
   /** 入力が変わってから保存が終わるまでの間 true（離脱警告と「未保存」表示に使う）。 */
   const [unsaved, setUnsaved] = useState(false);
   const [exporting, setExporting] = useState(false);
+  /** Excel 出力中。PDF の `exporting` とは別に持つ（確認ダイアログの状態と混ぜない）。 */
+  const [exportingExcel, setExportingExcel] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const pdfButtonRef = useRef<HTMLButtonElement>(null);
   const cancelButtonRef = useRef<HTMLButtonElement>(null);
@@ -333,18 +341,44 @@ export function InvoiceEditorPage({ id }: { id: number }) {
     }
   };
 
+  /** 数量が不正なら保存も取得もしない。保存が済んでから、その内容の Excel を落とす。 */
+  const exportExcel = async () => {
+    const current = draftRef.current;
+    if (!current) return;
+    const invalid = invalidQuantityLines(current);
+    if (invalid.length) {
+      setSaveState('invalid');
+      setError(quantityErrorMessage(invalid[0]!));
+      return;
+    }
+    setExportingExcel(true);
+    setError('');
+    try {
+      // PDF と同じく、保存に失敗した（競合した）ときは古い内容を出さない。
+      if (!(await save(current))) return;
+      const { blob, filename } = await api.downloadInvoiceXlsx(id);
+      downloadBlob(blob, filename);
+    } catch (cause) {
+      setError((cause as Error).message);
+    } finally {
+      setExportingExcel(false);
+    }
+  };
+
   /** 未保存のまま「← 一覧」で抜けると入力が消えるので、遷移前に確認する。 */
-  const guardLeave = (event: ReactMouseEvent<HTMLAnchorElement>) => {
-    if (!unsaved && saveState !== 'error' && saveState !== 'invalid') return;
-    if (!window.confirm('保存できていない変更があります。移動しますか？')) event.preventDefault();
+  const guardLeave = () => {
+    if (unsaved || saveState === 'error' || saveState === 'invalid') {
+      if (!window.confirm('保存できていない変更があります。移動しますか？')) return;
+    }
+    window.location.hash = '#/invoices';
   };
 
   return (
     <div className="editor-shell">
       <div className="editor-topbar">
-        <a className="back" href="#/invoices" onClick={guardLeave}>
+        <button type="button" className="back" onClick={guardLeave}>
           ← 一覧
-        </a>
+        </button>
         <span className="editor-title">{draft.number}</span>
         <span className={draft.status === 'issued' ? 'badge badge-issued' : 'badge'}>
           {draft.status === 'issued' ? '発行済み' : '下書き'}
@@ -378,6 +412,15 @@ export function InvoiceEditorPage({ id }: { id: number }) {
             プレビュー
           </button>
         </div>
+        <button
+          type="button"
+          className="btn"
+          onClick={() => void exportExcel()}
+          disabled={exportingExcel}
+          title="請求書を Excel でダウンロード"
+        >
+          {exportingExcel ? 'Excel出力中…' : 'Excel'}
+        </button>
         <button
           ref={pdfButtonRef}
           type="button"
@@ -612,7 +655,7 @@ export function InvoiceEditorPage({ id }: { id: number }) {
                         >
                           {TAX_RATES.map((rate) => (
                             <option key={rate} value={rate}>
-                              {rate === 8 ? '8%（軽減）' : rate === 0 ? '0%（非課税など）' : `${rate}%`}
+                              {taxRateOptionLabel(rate)}
                             </option>
                           ))}
                         </select>

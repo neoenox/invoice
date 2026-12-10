@@ -3,6 +3,7 @@ import path from 'node:path';
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import type { DatabaseSync } from 'node:sqlite';
 import { formatQuantity, todayISO } from '../shared/calc';
+import { invoiceXlsxColumnWidths, invoiceXlsxRows } from '../shared/invoice-xlsx';
 import type { Settings } from '../shared/types';
 import { createXlsx } from '../shared/xlsx';
 import type { XlsxCell } from '../shared/xlsx';
@@ -232,6 +233,25 @@ export function createApp(dataDir: string): AppContext {
     res.setHeader(
       'Content-Disposition',
       `attachment; filename="invoices-${stamp}.xlsx"; filename*=UTF-8''${encodeURIComponent(`請求書一覧_${stamp}.xlsx`)}`,
+    );
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Content-Length', String(body.length));
+    res.end(Buffer.from(body));
+  });
+
+  /** 請求書1件の「Excel」。worker と同じ表を、依存を増やさずに組み立てて返す。 */
+  app.get('/api/invoices/:id/xlsx', (req, res) => {
+    const invoice = getInvoice(db, int(req.params.id));
+    if (!invoice) return res.status(404).json({ error: '請求書が見つかりません' });
+
+    const body = createXlsx(invoiceXlsxRows(invoice, getSettings(db)), '請求書', {
+      columnWidths: invoiceXlsxColumnWidths(),
+    });
+    const fileName = safeFileName(`請求書_${invoice.number}_${invoice.customer.name}.xlsx`);
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="invoice-${safeFileName(invoice.number)}.xlsx"; filename*=UTF-8''${encodeURIComponent(fileName)}`,
     );
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Content-Length', String(body.length));
