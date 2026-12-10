@@ -778,7 +778,17 @@ app.post('/api/invoices/:id/pdf', async (c) => {
     const hash = await repo.hashBytes(pdf);
     const key = `issued/${owner}/${id}/${hash}.pdf`;
     await c.env.ASSETS_KV.put(key, pdf);
-    await repo.markIssued(c.env.DB, owner, id, { hash, key, actor: await actorEmail(c) });
+    try {
+      // 描画前に読んだ revision を渡す。描画中に更新されていたら発行しない（issue #40）。
+      await repo.markIssued(c.env.DB, owner, id, { hash, key, actor: await actorEmail(c) }, invoice.revision ?? 1);
+    } catch (error) {
+      // 発行できなかった PDF は残さない（KV の孤児を回収する）。
+      await c.env.ASSETS_KV.delete(key);
+      if (error instanceof repo.InvoiceConflictError) {
+        return c.json({ error: '請求書が更新されました。再読み込みしてから発行してください。' }, 409);
+      }
+      throw error;
+    }
 
     // 残量を返して、どこまで使ったか見えるようにする。
     console.log(`pdf render owner=${owner} invoice=${id} remaining=${slot.remaining}`);
@@ -811,6 +821,8 @@ app.notFound((c) => c.json({ error: 'not found' }, 404));
 app.onError((error, c) => {
   if (error instanceof HttpError) return c.json({ error: error.message }, error.status as 400);
   if (error instanceof PdfUnavailableError) return c.json({ error: error.message }, 503);
+  // 監査鎖の取り合いが続いた場合はやり直しを促す（issue #42）。
+  if (error instanceof repo.AuditLeaseBusyError) return c.json({ error: error.message }, 409);
   // 既知の一意制約違反は 409（エラー文にはテーブル名・制約名が入るので返さない）。
   if (repo.isUniqueViolation(error)) return c.json({ error: '同じ内容が既に登録されています' }, 409);
   // 詳細（SQL・スキーマ・制約名）はログにだけ残し、応答は汎用文言にする（issue #22）。
