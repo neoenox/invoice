@@ -4,19 +4,36 @@ import { api } from '../api';
 
 type EditableKey = 'company_name' | 'address' | 'tel' | 'email' | 'registration_no' | 'bank_info' | 'default_note';
 
+/** 未保存判定に使う編集可能な項目（画像は別途 logoData などで見る）。 */
+const EDITABLE_KEYS: EditableKey[] = [
+  'company_name',
+  'address',
+  'tel',
+  'email',
+  'registration_no',
+  'bank_info',
+  'default_note',
+];
+
 export function SettingsPage() {
   const [settings, setSettings] = useState<Settings | null>(null);
+  /** 読み込み時（または直前の保存時）の値。これと違うときだけ未保存とみなす。 */
+  const [original, setOriginal] = useState<Settings | null>(null);
   const [logoData, setLogoData] = useState<string | null>(null);
   const [hankoData, setHankoData] = useState<string | null>(null);
   const [logoCleared, setLogoCleared] = useState(false);
   const [hankoCleared, setHankoCleared] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
 
   useEffect(() => {
     api
       .getSettings()
-      .then(setSettings)
+      .then((value) => {
+        setSettings(value);
+        setOriginal(value);
+      })
       .catch((cause: Error) => setError(cause.message));
   }, []);
 
@@ -28,7 +45,10 @@ export function SettingsPage() {
     );
   }
 
-  const patch = (key: EditableKey, value: string) => setSettings({ ...settings, [key]: value });
+  const patch = (key: EditableKey, value: string) => {
+    setSettings({ ...settings, [key]: value });
+    setMessage('');
+  };
 
   const readImage = (file: File | undefined, target: 'logo' | 'hanko') => {
     if (!file) return;
@@ -51,6 +71,7 @@ export function SettingsPage() {
         setHankoCleared(false);
       }
       setError('');
+      setMessage('');
     };
     reader.readAsDataURL(file);
   };
@@ -58,6 +79,7 @@ export function SettingsPage() {
   const save = async () => {
     setError('');
     setMessage('');
+    setSaving(true);
     const body: Record<string, unknown> = {
       company_name: settings.company_name,
       address: settings.address,
@@ -75,6 +97,7 @@ export function SettingsPage() {
     try {
       const updated = await api.saveSettings(body);
       setSettings(updated);
+      setOriginal(updated);
       setLogoData(null);
       setHankoData(null);
       setLogoCleared(false);
@@ -82,8 +105,20 @@ export function SettingsPage() {
       setMessage('設定を保存しました');
     } catch (cause) {
       setError((cause as Error).message);
+    } finally {
+      setSaving(false);
     }
   };
+
+  /** 画像の選択・削除も保存対象なので未保存判定に含める。 */
+  const dirty =
+    original !== null &&
+    (logoData !== null ||
+      hankoData !== null ||
+      logoCleared ||
+      hankoCleared ||
+      EDITABLE_KEYS.some((key) => settings[key] !== original[key]));
+  const saveDisabled = !dirty || saving;
 
   const logoSrc = logoData ?? (!logoCleared && settings.logo_file ? `/assets/${settings.logo_file}` : null);
   const hankoSrc = hankoData ?? (!hankoCleared && settings.hanko_file ? `/assets/${settings.hanko_file}` : null);
@@ -95,8 +130,8 @@ export function SettingsPage() {
           <h1>設定</h1>
           <p className="muted">発行元の情報は請求書の右上に、振込先と備考は下部にそのまま印刷されます。</p>
         </div>
-        <button type="button" className="btn btn-primary" onClick={save}>
-          保存
+        <button type="button" className="btn btn-primary" onClick={save} disabled={saveDisabled}>
+          {saving ? '保存中…' : '保存'}
         </button>
       </header>
 
@@ -163,6 +198,7 @@ export function SettingsPage() {
                   onClick={() => {
                     setLogoData(null);
                     setLogoCleared(true);
+                    setMessage('');
                   }}
                 >
                   削除
@@ -186,6 +222,7 @@ export function SettingsPage() {
                   onClick={() => {
                     setHankoData(null);
                     setHankoCleared(true);
+                    setMessage('');
                   }}
                 >
                   削除
@@ -217,6 +254,16 @@ export function SettingsPage() {
           />
         </label>
       </section>
+
+      {/* 画面下部からも保存できるようにする（追従バー）。 */}
+      <div className="settings-savebar">
+        <span className={dirty ? 'settings-savebar-state dirty' : 'settings-savebar-state'} aria-live="polite">
+          {dirty ? '未保存の変更があります' : '変更はありません'}
+        </span>
+        <button type="button" className="btn btn-primary" onClick={save} disabled={saveDisabled}>
+          {saving ? '保存中…' : '保存'}
+        </button>
+      </div>
     </div>
   );
 }
