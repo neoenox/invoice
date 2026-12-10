@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { formatMoney, lineAmount, parseQuantity } from '../../shared/calc';
 import type { Customer, Item } from '../../shared/types';
-import { TAX_CATEGORIES } from '../../shared/validate';
+import { MAX_LINES, TAX_CATEGORIES } from '../../shared/validate';
 import { api } from '../api';
 import { PreviewPane } from '../components/PreviewPane';
 import { downloadBlob } from '../download';
@@ -196,8 +196,14 @@ export function InvoiceEditorPage({ id }: { id: number }) {
       return { ...current, lines };
     });
 
+  /** 上限に達したら行を増やさない（issue #46。サーバーも 300 行超を 400 で拒否する）。 */
+  const atLineLimit = draft.lines.length >= MAX_LINES;
   const addLine = () =>
-    setDraft((current) => (current ? { ...current, lines: [...current.lines, emptyLine()] } : current));
+    setDraft((current) =>
+      current && current.lines.length < MAX_LINES
+        ? { ...current, lines: [...current.lines, emptyLine()] }
+        : current,
+    );
 
   const invalidQuantity = invalidQuantityLines(draft);
   const canExport =
@@ -390,7 +396,13 @@ export function InvoiceEditorPage({ id }: { id: number }) {
           <section className="section">
             <div className="section-head">
               <h2>明細</h2>
-              <button type="button" className="btn btn-small" onClick={addLine}>
+              <button
+                type="button"
+                className="btn btn-small"
+                onClick={addLine}
+                disabled={atLineLimit}
+                title={atLineLimit ? `明細は${MAX_LINES}行までです` : undefined}
+              >
                 ＋ 行を追加
               </button>
             </div>

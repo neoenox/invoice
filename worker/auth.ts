@@ -96,9 +96,15 @@ async function verifyAccessUncached(request: Request, env: Env): Promise<AuthRes
   if (header.alg !== 'RS256') return { ok: false, reason: 'unexpected alg' };
 
   const now = Math.floor(Date.now() / 1000);
-  if (typeof claims.exp === 'number' && claims.exp < now) return { ok: false, reason: 'expired' };
-  if (typeof claims.nbf === 'number' && claims.nbf > now + 60) return { ok: false, reason: 'not yet valid' };
-  if (claims.iss && claims.iss !== teamDomain) return { ok: false, reason: 'bad issuer' };
+  // exp / iss は必須（issue #45）。無いトークンを通すと、期限も発行元も見ずに受け入れてしまう。
+  if (typeof claims.exp !== 'number') return { ok: false, reason: 'missing exp' };
+  if (claims.exp < now) return { ok: false, reason: 'expired' };
+  if (claims.iss !== teamDomain) return { ok: false, reason: 'bad issuer' };
+  // nbf は任意。あるなら数値で、未来（60秒の余裕を超える）なら拒否する。
+  if (claims.nbf !== undefined) {
+    if (typeof claims.nbf !== 'number') return { ok: false, reason: 'bad nbf' };
+    if (claims.nbf > now + 60) return { ok: false, reason: 'not yet valid' };
+  }
 
   let audiences: string[] = [];
   if (Array.isArray(claims.aud)) {
@@ -122,21 +128,30 @@ async function verifyAccessUncached(request: Request, env: Env): Promise<AuthRes
       ? keys[0]
       : undefined;
   if (!jwk) return { ok: false, reason: 'unknown key id' };
+  // 壊れた JWK は importKey が例外を投げる。500 にせず「認証失敗」として扱う。
+  if (jwk.kty !== 'RSA' || typeof jwk.n !== 'string' || !jwk.n || typeof jwk.e !== 'string' || !jwk.e) {
+    return { ok: false, reason: 'bad jwk' };
+  }
 
-  const key = await crypto.subtle.importKey(
-    'jwk',
-    { kty: 'RSA', n: jwk.n, e: jwk.e, alg: 'RS256', ext: true },
-    { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
-    false,
-    ['verify'],
-  );
+  let valid: boolean;
+  try {
+    const key = await crypto.subtle.importKey(
+      'jwk',
+      { kty: 'RSA', n: jwk.n, e: jwk.e, alg: 'RS256', ext: true },
+      { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
+      false,
+      ['verify'],
+    );
 
-  const valid = await crypto.subtle.verify(
-    'RSASSA-PKCS1-v1_5',
-    key,
-    decodeBase64Url(signaturePart),
-    new TextEncoder().encode(`${headerPart}.${payloadPart}`),
-  );
+    valid = await crypto.subtle.verify(
+      'RSASSA-PKCS1-v1_5',
+      key,
+      decodeBase64Url(signaturePart),
+      new TextEncoder().encode(`${headerPart}.${payloadPart}`),
+    );
+  } catch {
+    return { ok: false, reason: 'bad signature' };
+  }
 
   return valid ? { ok: true, email: claims.email } : { ok: false, reason: 'bad signature' };
 }
