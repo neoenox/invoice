@@ -11,11 +11,20 @@ const EMPTY: CustomerSnapshot = {
   email: '',
 };
 
+/** 入力が編集開始時の値（新規なら空）から変わったか。 */
+function isDirty(form: CustomerSnapshot, baseline: CustomerSnapshot): boolean {
+  return (Object.keys(baseline) as (keyof CustomerSnapshot)[]).some((key) => form[key] !== baseline[key]);
+}
+
 export function CustomersPage() {
   const [rows, setRows] = useState<Customer[]>([]);
   const [includeArchived, setIncludeArchived] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [form, setForm] = useState<CustomerSnapshot>(EMPTY);
+  /** 編集開始時の値。dirty 判定と「入力中の内容を破棄しますか？」の要否に使う。 */
+  const [baseline, setBaseline] = useState<CustomerSnapshot>(EMPTY);
+  /** 狭い画面では一覧とフォームを切り替える（広い画面では常に両方表示）。 */
+  const [showForm, setShowForm] = useState(false);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
 
@@ -28,23 +37,40 @@ export function CustomersPage() {
 
   useEffect(load, [includeArchived]);
 
+  const dirty = isDirty(form, baseline);
+
   const startNew = () => {
+    if (dirty && !window.confirm('入力中の内容を破棄しますか？')) return;
     setEditingId(null);
     setForm(EMPTY);
+    setBaseline(EMPTY);
     setMessage('');
+    setShowForm(true);
   };
 
   const startEdit = (customer: Customer) => {
-    setEditingId(customer.id);
-    setForm({
+    if (dirty && !window.confirm('入力中の内容を破棄しますか？')) return;
+    const next: CustomerSnapshot = {
       name: customer.name,
       department: customer.department,
       honorific: customer.honorific,
       postal_code: customer.postal_code,
       address: customer.address,
       email: customer.email,
-    });
+    };
+    setEditingId(customer.id);
+    setForm(next);
+    setBaseline(next);
     setMessage('');
+    setShowForm(true);
+  };
+
+  /** 入力を捨てて一覧に戻る（狭い画面でフォームから抜ける唯一の道）。 */
+  const cancel = () => {
+    setEditingId(null);
+    setForm(EMPTY);
+    setBaseline(EMPTY);
+    setShowForm(false);
   };
 
   const submit = async () => {
@@ -52,12 +78,14 @@ export function CustomersPage() {
     try {
       if (editingId === null) {
         await api.createCustomer(form);
-        setMessage('顧客を追加しました');
-        setForm(EMPTY);
       } else {
         await api.updateCustomer(editingId, form);
-        setMessage('顧客を更新しました');
       }
+      setEditingId(null);
+      setForm(EMPTY);
+      setBaseline(EMPTY);
+      setMessage('保存しました');
+      setShowForm(false);
       load();
     } catch (cause) {
       setError((cause as Error).message);
@@ -80,13 +108,14 @@ export function CustomersPage() {
           <h1>顧客</h1>
           <p className="muted">請求書の宛先として選択できます。</p>
         </div>
-        <button type="button" className="btn" onClick={startNew}>
+        <button type="button" className="btn" data-testid="customer-new" onClick={startNew}>
           ＋ 新規
         </button>
       </header>
 
-      <div className="two-pane">
-        <div className="pane">
+      <div className={showForm ? 'two-pane show-form' : 'two-pane'}>
+        <div className="pane list-pane" data-testid="customer-list">
+          {message && <p className="ok">{message}</p>}
           <div className="toolbar">
             <label className="check">
               <input
@@ -130,7 +159,12 @@ export function CustomersPage() {
                   <td>{customer.department}</td>
                   <td>{customer.is_archived ? 'アーカイブ' : '有効'}</td>
                   <td className="actions">
-                    <button type="button" className="btn btn-small" onClick={() => startEdit(customer)}>
+                    <button
+                      type="button"
+                      className="btn btn-small"
+                      data-testid="customer-edit"
+                      onClick={() => startEdit(customer)}
+                    >
                       編集
                     </button>
                     <button type="button" className="btn btn-small" onClick={() => toggleArchive(customer)}>
@@ -145,10 +179,16 @@ export function CustomersPage() {
           )}
         </div>
 
-        <div className="pane form-pane">
-          <h2>{editingId === null ? '顧客を追加' : '顧客を編集'}</h2>
+        <div className="pane form-pane" data-testid="customer-form">
+          <div className="form-head">
+            <h2 id="customer-form-title">
+              {editingId === null ? '新規顧客' : `顧客を編集: ${form.name}`}
+            </h2>
+            <button type="button" className="btn btn-small form-back" data-testid="customer-cancel" onClick={cancel}>
+              キャンセル
+            </button>
+          </div>
           {error && <p className="error">{error}</p>}
-          {message && <p className="ok">{message}</p>}
           <label className="field">
             <span>顧客名 *</span>
             <input className="input" value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} />

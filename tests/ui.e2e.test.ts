@@ -22,6 +22,8 @@ let base = '';
 let dataDir = '';
 let issuedId = 0;
 let draftId = 0;
+/** スマホ表示のテスト専用の下書き（他のテストの入力に影響されないように別に作る）。 */
+let mobileDraftId = 0;
 
 async function jsonRequest<T>(url: string, init: RequestInit): Promise<T> {
   const response = await fetch(base + url, {
@@ -64,6 +66,22 @@ async function open(hash: string): Promise<Page> {
   return page;
 }
 
+/** スマホ幅（iPhone 12/13 相当）で開く。viewport は遷移前に決める。 */
+async function openMobile(hash: string): Promise<Page> {
+  const page = await browser.newPage();
+  await page.setViewport({ width: 390, height: 844 });
+  await page.goto(`${base}/${hash}`, { waitUntil: 'domcontentloaded' });
+  return page;
+}
+
+/** 実際に描画されているか（祖先の display: none も反映した computed style で見る）。 */
+function isShown(page: Page, selector: string): Promise<boolean> {
+  return page.$eval(
+    selector,
+    (element) => getComputedStyle(element).display !== 'none' && element.getClientRects().length > 0,
+  );
+}
+
 /** ラベル文言でボタンを探して押す（文言が仕様なので、セレクタより先に見る）。 */
 async function clickByText(page: Page, selector: string, label: string): Promise<void> {
   const handle = await page.evaluateHandle((sel: string, text: string) => {
@@ -98,6 +116,7 @@ beforeAll(async () => {
   issuedId = await createInvoice('発行済み商事');
   db.prepare("UPDATE invoices SET status = 'issued' WHERE id = ?").run(issuedId);
   draftId = await createInvoice('下書き商事');
+  mobileDraftId = await createInvoice('スマホ商事');
 
   browser = await puppeteer.launch({
     executablePath: findChrome(),
@@ -188,6 +207,116 @@ describe('請求書エディタ（実ブラウザ）', () => {
       () => (document.querySelector('.save-state')?.textContent ?? '').startsWith('保存済み'),
       { timeout: 15_000 },
     );
+    await page.close();
+  }, 60_000);
+});
+
+describe('スマホ表示（390×844・実ブラウザ）', () => {
+  it('明細はカード表示になり、横スクロールせず、入力欄と操作ボタンが指で押せる大きさになる', async () => {
+    const page = await openMobile(`#/invoices/${mobileDraftId}`);
+    await page.waitForSelector('table.lines-input tbody tr:first-child td.c-qty input', { timeout: 15_000 });
+
+    const widths = await page.$eval('.lines-scroll', (element) => ({
+      scrollWidth: element.scrollWidth,
+      clientWidth: element.clientWidth,
+    }));
+    expect(widths.scrollWidth).toBeLessThanOrEqual(widths.clientWidth + 1);
+
+    // カード表示のラベルは td::before（content: attr(data-label)）が出す。
+    const labels = await page.$$eval('table.lines-input tbody tr:first-child td', (cells) =>
+      cells.map((cell) => cell.getAttribute('data-label')),
+    );
+    expect(labels).toEqual(['品目', '数量', '単位', '単価', '金額', '税率', '操作']);
+
+    const inputHeight = await page.$eval('.c-qty .cell-input', (element) => element.getBoundingClientRect().height);
+    expect(inputHeight).toBeGreaterThanOrEqual(40);
+
+    const buttonSizes = await page.$$eval('.c-ops .icon-btn', (elements) =>
+      elements.map((element) => {
+        const rect = element.getBoundingClientRect();
+        return Math.min(rect.width, rect.height);
+      }),
+    );
+    expect(buttonSizes.length).toBe(4);
+    expect(Math.min(...buttonSizes)).toBeGreaterThanOrEqual(44);
+
+    await page.close();
+  }, 60_000);
+
+  it('顧客は「＋ 新規」でフォームだけを表示し、「← 一覧へ」で一覧に戻る', async () => {
+    await jsonRequest('/api/customers', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: 'スマホ商店',
+        department: '購買部',
+        honorific: '御中',
+        postal_code: '100-0001',
+        address: '東京都千代田区',
+        email: '',
+      }),
+    });
+
+    const page = await openMobile('#/customers');
+    await page.waitForSelector('[data-testid="customer-list"] table tbody tr', { timeout: 15_000 });
+    expect(await isShown(page, '[data-testid="customer-form"]')).toBe(false);
+
+    await page.click('[data-testid="customer-new"]');
+    await page.waitForFunction(
+      () => {
+        const form = document.querySelector('[data-testid="customer-form"]');
+        return form instanceof HTMLElement && form.getClientRects().length > 0;
+      },
+      { timeout: 10_000 },
+    );
+    expect(await isShown(page, '[data-testid="customer-list"]')).toBe(false);
+    expect(await page.$eval('#customer-form-title', (element) => element.textContent)).toBe('新規顧客');
+
+    await page.click('[data-testid="customer-cancel"]');
+    await page.waitForFunction(
+      () => {
+        const list = document.querySelector('[data-testid="customer-list"]');
+        return list instanceof HTMLElement && list.getClientRects().length > 0;
+      },
+      { timeout: 10_000 },
+    );
+    expect(await isShown(page, '[data-testid="customer-form"]')).toBe(false);
+
+    // 行の編集は見出しに顧客名を出す（どの行を触っているか分かるように）。
+    await page.click('[data-testid="customer-edit"]');
+    await page.waitForFunction(
+      () => {
+        const form = document.querySelector('[data-testid="customer-form"]');
+        return form instanceof HTMLElement && form.getClientRects().length > 0;
+      },
+      { timeout: 10_000 },
+    );
+    expect(await page.$eval('#customer-form-title', (element) => element.textContent ?? '')).toContain('スマホ商店');
+    expect(await page.$eval('#customer-form-title', (element) => element.textContent ?? '')).toContain('顧客を編集');
+
+    await page.close();
+  }, 60_000);
+
+  it('品目は「＋ 新規」でフォームだけを表示する', async () => {
+    await jsonRequest('/api/items', {
+      method: 'POST',
+      body: JSON.stringify({ name: 'スマホ対応', unit: '式', unit_price: 5000, tax_rate: 10 }),
+    });
+
+    const page = await openMobile('#/items');
+    await page.waitForSelector('[data-testid="item-list"] table tbody tr', { timeout: 15_000 });
+    expect(await isShown(page, '[data-testid="item-form"]')).toBe(false);
+
+    await page.click('[data-testid="item-new"]');
+    await page.waitForFunction(
+      () => {
+        const form = document.querySelector('[data-testid="item-form"]');
+        return form instanceof HTMLElement && form.getClientRects().length > 0;
+      },
+      { timeout: 10_000 },
+    );
+    expect(await isShown(page, '[data-testid="item-list"]')).toBe(false);
+    expect(await page.$eval('#item-form-title', (element) => element.textContent)).toBe('新規品目');
+
     await page.close();
   }, 60_000);
 });

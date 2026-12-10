@@ -571,6 +571,24 @@ select.input {
   margin-bottom: 12px;
 }
 
+/* フォーム見出しと「← 一覧へ」。見出しは長い顧客名でも1行に収める。 */
+.form-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.form-head h2 {
+  margin: 0;
+  font-size: 13px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* ---------- セクション ---------- */
 .section {
   border-top: 1px solid var(--line);
@@ -879,7 +897,18 @@ select.input {
   .two-pane {
     grid-template-columns: 1fr;
   }
+
+  /* 一覧とフォームは1画面ずつ切り替える（両方縦に並べるとスマホで行き来が遠い）。 */
+  .two-pane.show-form .list-pane {
+    display: none;
+  }
+
+  .two-pane:not(.show-form) .form-pane {
+    display: none;
+  }
 }
+
+/* フォームの「キャンセル」は広い画面でも使える（入力を破棄して一覧に戻る）。 */
 
 /* 3) タブレット / 狭いウィンドウ: サイドバーを上部ナビへ */
 @media (max-width: 920px) {
@@ -1114,8 +1143,86 @@ select.input {
     min-width: 520px;
   }
 
+  /* 明細はカード表示にする（DOM は1つのまま、横スクロールをやめる）。 */
+  .lines-scroll {
+    overflow-x: visible;
+  }
+
   .lines-input {
-    min-width: 640px;
+    min-width: 0;
+    display: block;
+    border: 0;
+  }
+
+  .lines-input thead {
+    display: none;
+  }
+
+  .lines-input tbody,
+  .lines-input tr,
+  .lines-input td {
+    display: block;
+  }
+
+  .lines-input tr {
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 10px 12px;
+    margin-bottom: 12px;
+    background: #fff;
+  }
+
+  .lines-input td {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 6px 0;
+    border: 0;
+  }
+
+  .lines-input td::before {
+    content: attr(data-label);
+    flex: 0 0 5.5em;
+    color: var(--muted);
+    font-size: 12px;
+  }
+
+  /* デスクトップ用の列幅はカードでは邪魔になるので解除する。 */
+  .lines-input .c-qty,
+  .lines-input .c-unit,
+  .lines-input .c-price,
+  .lines-input .c-amount,
+  .lines-input .c-tax {
+    width: auto;
+    padding-right: 0;
+  }
+
+  .lines-input .c-ops {
+    width: auto;
+    justify-content: flex-end;
+  }
+
+  .lines-input .c-ops::before,
+  .lines-input td.empty::before {
+    content: none;
+  }
+
+  /* 16px 以上にするのは iOS の自動ズームを避けるため。 */
+  .cell-input {
+    flex: 1 1 auto;
+    width: auto;
+    min-width: 0;
+    height: 40px;
+    padding: 0 8px;
+    font-size: 16px;
+    border: 1px solid var(--line);
+    background: #fff;
+  }
+
+  .icon-btn {
+    width: 44px;
+    height: 44px;
+    font-size: 15px;
   }
 }
 /* サインイン / 初回登録 */

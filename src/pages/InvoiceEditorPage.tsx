@@ -504,7 +504,7 @@ export function InvoiceEditorPage({ id }: { id: number }) {
                   const amount = lineAmount(quantity ?? 0, Number(line.unit_price) || 0);
                   return (
                     <tr key={line.key}>
-                      <td className="c-name">
+                      <td className="c-name" data-label="品目">
                         <input
                           className="cell-input"
                           list="item-options"
@@ -514,7 +514,7 @@ export function InvoiceEditorPage({ id }: { id: number }) {
                           onChange={(event) => applyItem(index, event.target.value)}
                         />
                       </td>
-                      <td className="c-qty">
+                      <td className="c-qty" data-label="数量">
                         <input
                           className={quantity === null ? 'cell-input invalid' : 'cell-input'}
                           inputMode="decimal"
@@ -522,14 +522,14 @@ export function InvoiceEditorPage({ id }: { id: number }) {
                           onChange={(event) => updateLine(index, { quantity: event.target.value })}
                         />
                       </td>
-                      <td className="c-unit">
+                      <td className="c-unit" data-label="単位">
                         <input
                           className="cell-input"
                           value={line.unit}
                           onChange={(event) => updateLine(index, { unit: event.target.value })}
                         />
                       </td>
-                      <td className="c-price">
+                      <td className="c-price" data-label="単価">
                         <input
                           className="cell-input num"
                           inputMode="numeric"
@@ -539,8 +539,8 @@ export function InvoiceEditorPage({ id }: { id: number }) {
                           }
                         />
                       </td>
-                      <td className="c-amount">{formatMoney(amount)}</td>
-                      <td className="c-tax">
+                      <td className="c-amount" data-label="金額">{formatMoney(amount)}</td>
+                      <td className="c-tax" data-label="税率">
                         <select
                           className="cell-input"
                           value={line.tax_rate}
@@ -573,7 +573,7 @@ export function InvoiceEditorPage({ id }: { id: number }) {
                           </select>
                         )}
                       </td>
-                      <td className="c-ops">
+                      <td className="c-ops" data-label="操作">
                         <button type="button" className="icon-btn" title="上へ" onClick={() => moveLine(index, -1)}>
                           ↑
                         </button>

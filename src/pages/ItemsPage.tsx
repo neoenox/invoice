@@ -14,11 +14,25 @@ interface ItemForm {
 
 const EMPTY: ItemForm = { name: '', unit: '', unit_price: '', tax_rate: 10 };
 
+/** 入力が編集開始時の値（新規なら空）から変わったか。 */
+function isDirty(form: ItemForm, baseline: ItemForm): boolean {
+  return (
+    form.name !== baseline.name ||
+    form.unit !== baseline.unit ||
+    form.unit_price !== baseline.unit_price ||
+    form.tax_rate !== baseline.tax_rate
+  );
+}
+
 export function ItemsPage() {
   const [rows, setRows] = useState<Item[]>([]);
   const [includeArchived, setIncludeArchived] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [form, setForm] = useState<ItemForm>(EMPTY);
+  /** 編集開始時の値。dirty 判定と「入力中の内容を破棄しますか？」の要否に使う。 */
+  const [baseline, setBaseline] = useState<ItemForm>(EMPTY);
+  /** 狭い画面では一覧とフォームを切り替える（広い画面では常に両方表示）。 */
+  const [showForm, setShowForm] = useState(false);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
 
@@ -31,21 +45,38 @@ export function ItemsPage() {
 
   useEffect(load, [includeArchived]);
 
+  const dirty = isDirty(form, baseline);
+
   const startNew = () => {
+    if (dirty && !window.confirm('入力中の内容を破棄しますか？')) return;
     setEditingId(null);
     setForm(EMPTY);
+    setBaseline(EMPTY);
     setMessage('');
+    setShowForm(true);
   };
 
   const startEdit = (item: Item) => {
-    setEditingId(item.id);
-    setForm({
+    if (dirty && !window.confirm('入力中の内容を破棄しますか？')) return;
+    const next: ItemForm = {
       name: item.name,
       unit: item.unit,
       unit_price: String(item.unit_price),
       tax_rate: item.tax_rate,
-    });
+    };
+    setEditingId(item.id);
+    setForm(next);
+    setBaseline(next);
     setMessage('');
+    setShowForm(true);
+  };
+
+  /** 入力を捨てて一覧に戻る（狭い画面でフォームから抜ける唯一の道）。 */
+  const cancel = () => {
+    setEditingId(null);
+    setForm(EMPTY);
+    setBaseline(EMPTY);
+    setShowForm(false);
   };
 
   const submit = async () => {
@@ -59,12 +90,14 @@ export function ItemsPage() {
       };
       if (editingId === null) {
         await api.createItem(body);
-        setMessage('品目を追加しました');
-        setForm(EMPTY);
       } else {
         await api.updateItem(editingId, body);
-        setMessage('品目を更新しました');
       }
+      setEditingId(null);
+      setForm(EMPTY);
+      setBaseline(EMPTY);
+      setMessage('保存しました');
+      setShowForm(false);
       load();
     } catch (cause) {
       setError((cause as Error).message);
@@ -87,13 +120,14 @@ export function ItemsPage() {
           <h1>品目</h1>
           <p className="muted">請求書の明細で品目名を選ぶと、単価・単位・税率が入ります。</p>
         </div>
-        <button type="button" className="btn" onClick={startNew}>
+        <button type="button" className="btn" data-testid="item-new" onClick={startNew}>
           ＋ 新規
         </button>
       </header>
 
-      <div className="two-pane">
-        <div className="pane">
+      <div className={showForm ? 'two-pane show-form' : 'two-pane'}>
+        <div className="pane list-pane" data-testid="item-list">
+          {message && <p className="ok">{message}</p>}
           <div className="toolbar">
             <label className="check">
               <input
@@ -136,7 +170,12 @@ export function ItemsPage() {
                   <td>{item.tax_rate === 0 ? '非課税' : `${item.tax_rate}%`}</td>
                   <td>{item.is_archived ? 'アーカイブ' : '有効'}</td>
                   <td className="actions">
-                    <button type="button" className="btn btn-small" onClick={() => startEdit(item)}>
+                    <button
+                      type="button"
+                      className="btn btn-small"
+                      data-testid="item-edit"
+                      onClick={() => startEdit(item)}
+                    >
                       編集
                     </button>
                     <button type="button" className="btn btn-small" onClick={() => toggleArchive(item)}>
@@ -151,10 +190,14 @@ export function ItemsPage() {
           )}
         </div>
 
-        <div className="pane form-pane">
-          <h2>{editingId === null ? '品目を追加' : '品目を編集'}</h2>
+        <div className="pane form-pane" data-testid="item-form">
+          <div className="form-head">
+            <h2 id="item-form-title">{editingId === null ? '新規品目' : `品目を編集: ${form.name}`}</h2>
+            <button type="button" className="btn btn-small form-back" data-testid="item-cancel" onClick={cancel}>
+              キャンセル
+            </button>
+          </div>
           {error && <p className="error">{error}</p>}
-          {message && <p className="ok">{message}</p>}
           <label className="field">
             <span>品目名 *</span>
             <input className="input" value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} />
