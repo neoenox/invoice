@@ -352,6 +352,19 @@ describe('キーボードと読み上げ（実ブラウザ）', () => {
     expect(labels[0]).toContain('上へ移動');
     expect(labels[3]).toContain('1行目');
     expect(labels[3]).toContain('削除');
+    expect(labels[2]).toContain('1行目');
+    expect(labels[2]).toContain('複製');
+
+    // アイコンだけでは分からないので、複製は文字ラベル付きで広い。
+    const duplicate = await page.$eval(
+      'table.lines-input tbody tr:first-child td.c-ops button:nth-child(3)',
+      (element) => ({
+        text: element.textContent ?? '',
+        width: (element as HTMLElement).getBoundingClientRect().width,
+      }),
+    );
+    expect(duplicate.text).toContain('複製');
+    expect(duplicate.width).toBeGreaterThan(40);
 
     await page.close();
   }, 60_000);
