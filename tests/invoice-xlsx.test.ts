@@ -1,14 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { computeTotals } from '../shared/calc';
-import { invoiceXlsxColumnWidths, invoiceXlsxRows } from '../shared/invoice-xlsx';
+import { invoiceXlsxSpec } from '../shared/invoice-xlsx';
 import type { Invoice, InvoiceLine, Settings } from '../shared/types';
-import { createXlsx } from '../shared/xlsx';
+import { createStyledXlsx } from '../shared/xlsx';
 
 /**
- * 請求書1件の Excel（`shared/invoice-xlsx.ts`）。
+ * 請求書1件の Excel（`shared/invoice-xlsx.ts` → `shared/xlsx.ts`）。
  *
- * 行の組み立て（どの列に何が入るか）と、それが実際に `.xlsx` のシート XML に
- * なっているかを、`tests/xlsx.test.ts` と同じ最小の ZIP パーサで読み直して確かめる。
+ * 帳票（`server/template.ts`）と同じ構成になっているか、実際に作った `.xlsx` の
+ * シート XML とスタイル XML を、`tests/xlsx.test.ts` と同じ最小の ZIP パーサで
+ * 読み直して確かめる。セルの見た目は `s="<cellXfs の番号>"` をたどって解決する。
  */
 
 const decoder = new TextDecoder();
@@ -55,10 +56,87 @@ function readZip(bytes: Uint8Array): Map<string, Uint8Array> {
   return entries;
 }
 
-function sheetXmlOf(bytes: Uint8Array): string {
-  const sheet = readZip(bytes).get('xl/worksheets/sheet1.xml');
-  if (!sheet) throw new Error('xl/worksheets/sheet1.xml がありません');
-  return decoder.decode(sheet);
+function partOf(bytes: Uint8Array, name: string): string {
+  const part = readZip(bytes).get(name);
+  if (!part) throw new Error(`${name} がありません`);
+  return decoder.decode(part);
+}
+
+interface CellRecord {
+  /** `cellXfs` の番号（`s` 属性）。スタイルなしは 0。 */
+  styleId: number;
+  /** 数値セルの値。文字列セルでは null。 */
+  number: number | null;
+  /** 文字列セルの値。数値セルでは null。 */
+  text: string | null;
+}
+
+/** `<c r="A1" s="3" t="inlineStr">…</c>` を参照で引けるようにする。 */
+function cellsOf(sheet: string): Map<string, CellRecord> {
+  const cells = new Map<string, CellRecord>();
+  for (const match of sheet.matchAll(/<c r="([A-Z]{1,3}\d+)"([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)) {
+    const [, ref, attrs, inner = ''] = match;
+    const styleId = / s="(\d+)"/.exec(attrs ?? '')?.[1];
+    const number = /<v>([^<]*)<\/v>/.exec(inner)?.[1];
+    const text = /<t[^>]*>([\s\S]*?)<\/t>/.exec(inner)?.[1];
+    cells.set(ref as string, {
+      styleId: Number(styleId ?? 0),
+      number: number === undefined ? null : Number(number),
+      text: text ?? null,
+    });
+  }
+  return cells;
+}
+
+interface StyleTables {
+  numFmts: Map<number, string>;
+  fonts: string[];
+  fills: string[];
+  borders: string[];
+  xfs: { numFmtId: number; fontId: number; fillId: number; borderId: number }[];
+}
+
+/** `xl/styles.xml` を「ID → XML」に開く（見た目の断言を `s=` から辿れるようにする）。 */
+function styleTables(styles: string): StyleTables {
+  const section = (name: string, item: string): string[] => {
+    const body = new RegExp(`<${name} count="\\d+">([\\s\\S]*?)</${name}>`).exec(styles)?.[1] ?? '';
+    return [...body.matchAll(new RegExp(`<${item}>[\\s\\S]*?</${item}>`, 'g'))].map((match) => match[0]);
+  };
+  const numFmts = new Map<number, string>();
+  for (const match of styles.matchAll(/<numFmt numFmtId="(\d+)" formatCode="([^"]*)"\/>/g)) {
+    numFmts.set(Number(match[1]), match[2] as string);
+  }
+  // cellStyleXfs の <xf> を拾わないよう、cellXfs の中だけを見る。
+  const cellXfsBody = /<cellXfs count="\d+">([\s\S]*?)<\/cellXfs>/.exec(styles)?.[1] ?? '';
+  const xfs = [
+    ...cellXfsBody.matchAll(
+      /<xf numFmtId="(\d+)" fontId="(\d+)" fillId="(\d+)" borderId="(\d+)"[^>]*?(?:\/>|>[\s\S]*?<\/xf>)/g,
+    ),
+  ].map((match) => ({
+    numFmtId: Number(match[1]),
+    fontId: Number(match[2]),
+    fillId: Number(match[3]),
+    borderId: Number(match[4]),
+  }));
+  return {
+    numFmts,
+    fonts: section('fonts', 'font'),
+    fills: section('fills', 'fill'),
+    borders: section('borders', 'border'),
+    xfs,
+  };
+}
+
+/** セルに実際に効いている見た目。 */
+function styleOf(tables: StyleTables, cell: CellRecord) {
+  const xf = tables.xfs[cell.styleId];
+  if (!xf) throw new Error(`cellXfs[${cell.styleId}] がありません`);
+  return {
+    numFmt: tables.numFmts.get(xf.numFmtId) ?? null,
+    font: tables.fonts[xf.fontId] ?? '',
+    fill: tables.fills[xf.fillId] ?? '',
+    border: tables.borders[xf.borderId] ?? '',
+  };
 }
 
 const SETTINGS: Settings = {
@@ -100,114 +178,270 @@ const INVOICE: Invoice = {
   totals: computeTotals(LINES),
 };
 
-describe('invoiceXlsxRows', () => {
-  it('宛先・請求書番号・日付・発行元を上部に置く', () => {
-    const rows = invoiceXlsxRows(INVOICE, SETTINGS);
+function build(invoice: Invoice = INVOICE, settings: Settings = SETTINGS): Uint8Array {
+  return createStyledXlsx(invoiceXlsxSpec(invoice, settings), '請求書');
+}
 
-    expect(rows[0]).toEqual(['請求書']);
-    expect(rows[1]).toEqual([
-      '請求書番号',
-      '202612-001',
-      null,
-      '発行日',
-      '2026-12-08',
-      null,
-      '支払期限',
-      '2027-01-31',
+describe('invoiceXlsxSpec', () => {
+  it('8列・A4縦・1ページ幅・フッタにページ番号を指定する', () => {
+    const spec = invoiceXlsxSpec(INVOICE, SETTINGS);
+
+    expect(spec.columnWidths).toEqual([5, 28, 9, 6, 12, 14, 8, 14]);
+    expect(spec.page).toEqual({
+      paperSize: 9,
+      orientation: 'portrait',
+      margins: { top: 0.59, right: 0.59, bottom: 0.59, left: 0.59 },
+      fitToWidth: true,
+      centerHorizontally: true,
+      footer: '&R&P / &N',
+    });
+  });
+
+  it('帳票と同じ位置にセルを置く（タイトル・宛先・金額・明細・合計・振込先）', () => {
+    const cells = cellsOf(partOf(build(), 'xl/worksheets/sheet1.xml'));
+    const text = (ref: string): string | null => cells.get(ref)?.text ?? null;
+    const number = (ref: string): number | null => cells.get(ref)?.number ?? null;
+
+    // 1〜3行目: タイトルと請求書番号・発行日・支払期限。
+    expect(text('A1')).toBe('請 求 書');
+    expect(text('A2')).toBe('INVOICE');
+    expect(text('E1')).toBe('請求書番号');
+    expect(text('F1')).toBe('202612-001');
+    expect(text('E2')).toBe('発行日');
+    expect(text('F2')).toBe('2026年12月8日');
+    expect(text('E3')).toBe('支払期限');
+    expect(text('F3')).toBe('2027年1月31日');
+
+    // 5〜8行目: 左が宛先、右が発行元。
+    expect(text('A5')).toBe('株式会社テスト 御中');
+    expect(text('A6')).toBe('購買部');
+    expect(text('A7')).toBe('〒100-0001 東京都千代田区千代田1-1');
+    expect(text('A8')).toBe('buyer@example.com');
+    expect(text('G5')).toBe('自社株式会社');
+    expect(text('G6')).toBe('東京都渋谷区1-2-3');
+    expect(text('G7')).toBe('TEL 03-1234-5678');
+    expect(text('G8')).toBe('登録番号：T1234567890123');
+
+    // 10行目: ご請求金額（税込合計は数値セル）。
+    expect(text('A10')).toBe('ご請求金額');
+    expect(text('D10')).toBe('（税込）');
+    expect(number('G10')).toBe(29920);
+
+    // 12行目が見出し、13行目から明細。
+    expect([text('A12'), text('B12'), text('C12'), text('D12'), text('E12'), text('F12'), text('G12')]).toEqual([
+      'No',
+      '品目',
+      '数量',
+      '単位',
+      '単価',
+      '金額',
+      '税率',
     ]);
-    expect(rows[2]).toEqual(['宛先', '株式会社テスト 御中', null, '発行元', '自社株式会社']);
-    expect(rows[3]).toEqual(['購買部', null, null, '東京都渋谷区1-2-3']);
-    expect(rows[4]).toEqual(['〒100-0001', '東京都千代田区千代田1-1', null, '03-1234-5678']);
-    expect(rows[5]).toEqual(['buyer@example.com', null, null, '登録番号：T1234567890123']);
-    expect(rows[6]).toEqual([]);
+    expect([number('A13'), text('B13'), number('C13'), text('D13'), number('E13'), number('F13'), text('G13')]).toEqual([
+      1,
+      '作業',
+      2.5,
+      '式',
+      10000,
+      25000,
+      '10%',
+    ]);
+    expect(text('G14')).toBe('8%（軽減）');
+    expect(text('G15')).toBe('非課税');
+    // H 列は罫線だけの空セル（値は持たない）。
+    expect(cells.get('H13')).toMatchObject({ number: null, text: null });
+
+    // 16行目が空行、17行目から小計・消費税・合計（右）と備考・振込先（左）。
+    expect([text('G17'), number('H17')]).toEqual(['小計', 27300]);
+    expect([text('G18'), number('H18')]).toEqual(['消費税（10%）', 2500]);
+    expect([text('G19'), number('H19')]).toEqual(['消費税（8%）', 120]);
+    expect([text('G20'), number('H20')]).toEqual(['非課税対象', 800]);
+    expect([text('G21'), number('H21')]).toEqual(['合計（税込）', 29920]);
+    expect([text('A17'), text('A18')]).toEqual(['備考', 'お世話になっております。']);
+    expect([text('A20'), text('A21')]).toEqual(['お振込先', 'みずほ銀行 本店 普通 1234567']);
+
+    // 末尾の注記。
+    expect(text('A22')).toBe('※ 消費税は税率ごとに対価額を合計し、1円未満を切り捨てております。');
   });
 
-  it('明細は数値セル（No・数量・単価・金額）と税率の表記をそろえる', () => {
-    const rows = invoiceXlsxRows(INVOICE, SETTINGS);
+  it('セル結合を帳票の区切りに合わせて指定する', () => {
+    const merged = [...partOf(build(), 'xl/worksheets/sheet1.xml').matchAll(/<mergeCell ref="([^"]+)"\/>/g)].map(
+      (match) => match[1],
+    );
 
-    expect(rows[7]).toEqual(['No', '品目', '数量', '単位', '単価', '金額', '税率', null]);
-    expect(rows[8]).toEqual([1, '作業', 2.5, '式', 10000, 25000, '10%', null]);
-    expect(rows[9]).toEqual([2, '飲食料品', 3, '個', 500, 1500, '8%（軽減）', null]);
-    expect(rows[10]).toEqual([3, '送料', 1, '回', 800, 800, '非課税', null]);
+    expect(merged).toEqual([
+      'A1:D1',
+      'F1:H1',
+      'A2:D2',
+      'F2:H2',
+      'F3:H3',
+      'A5:F5',
+      'G5:H5',
+      'A6:F6',
+      'G6:H6',
+      'A7:F7',
+      'G7:H7',
+      'A8:F8',
+      'G8:H8',
+      'A10:C10',
+      'D10:F10',
+      'G10:H10',
+      'A17:F17',
+      'A18:F18',
+      'A20:F20',
+      'A21:F21',
+      'A22:H22',
+    ]);
   });
 
-  it('小計・税率ごとの消費税・合計を G/H 列に置く', () => {
-    const rows = invoiceXlsxRows(INVOICE, SETTINGS);
-
-    expect(rows[11]).toEqual([]);
-    // 小計 27300、消費税は 10% と 8% の2行、合計 29920。
-    expect(rows[12]).toEqual([null, null, null, null, null, null, '小計', 27300]);
-    expect(rows[13]).toEqual([null, null, null, null, null, null, '消費税（10%）', 2500]);
-    expect(rows[14]).toEqual([null, null, null, null, null, null, '消費税（8%）', 120]);
-    expect(rows[15]).toEqual([null, null, null, null, null, null, '合計', 29920]);
-    expect(rows[16]).toEqual([]);
-    expect(rows[17]).toEqual(['備考', 'お世話になっております。']);
-    expect(rows[18]).toEqual(['お振込先', 'みずほ銀行 本店 普通 1234567']);
+  it('長い品目名と備考は折り返しに合わせて行を伸ばす', () => {
+    const longName = 'とても長い品目名の確認用の文章です。'.repeat(3);
+    const spec = invoiceXlsxSpec(
+      { ...INVOICE, lines: [{ ...LINES[0]!, name: longName }], totals: computeTotals([LINES[0]!]) },
+      SETTINGS,
+    );
+    // 13行目が明細（品目名で伸びる）、16行目が備考の本文。
+    expect(spec.rowHeights?.[12]).toBeGreaterThan(18);
+    expect(spec.merges).toContain('A16:F16');
+    expect(spec.rowHeights?.[15]).toBeGreaterThan(15);
   });
 
-  it('税区分が空の 0% 明細は「非課税」、非課税の行は消費税の行を作らない', () => {
+  it('消費税がないときは消費税の行と注記を出さない', () => {
     const line: InvoiceLine = { item_id: null, name: '値引き', quantity_milli: 1000, unit: '式', unit_price: 100, tax_rate: 0 };
-    const rows = invoiceXlsxRows({ ...INVOICE, lines: [line], totals: computeTotals([line]) }, SETTINGS);
+    const invoice = { ...INVOICE, lines: [line], note: '', totals: computeTotals([line]) };
+    const sheet = partOf(build(invoice), 'xl/worksheets/sheet1.xml');
 
-    expect(rows[8]?.[6]).toBe('非課税');
-    // 明細1行 → 空行9行目、小計10行目。0% だけなので消費税の行は作らない。
-    expect(rows[10]).toEqual([null, null, null, null, null, null, '小計', 100]);
-    expect(rows[11]).toEqual([null, null, null, null, null, null, '合計', 100]);
+    expect(sheet).not.toContain('消費税（');
+    expect(sheet).not.toContain('※ 消費税は');
+    // 明細1行 → 13行目が明細、14行目が空行、15行目が小計・16行目が非課税対象・17行目が合計。
+    const cells = cellsOf(sheet);
+    expect([cells.get('G15')?.text, cells.get('H15')?.number]).toEqual(['小計', 100]);
+    expect([cells.get('G16')?.text, cells.get('H16')?.number]).toEqual(['非課税対象', 100]);
+    expect([cells.get('G17')?.text, cells.get('H17')?.number]).toEqual(['合計（税込）', 100]);
+    // 備考が空なので備考の見出しは出さず、振込先だけを A:F に結合する。
+    expect(sheet).not.toContain('備考');
+    expect(cells.get('A15')?.text).toBe('お振込先');
+    expect(cells.get('A16')?.text).toBe('みずほ銀行 本店 普通 1234567');
   });
 });
 
-describe('invoiceXlsxRows + createXlsx', () => {
-  it('シート XML に各セルが文字列（inlineStr）と数値で入り、列幅とシート名が付く', () => {
-    const bytes = createXlsx(invoiceXlsxRows(INVOICE, SETTINGS), '請求書', {
-      columnWidths: invoiceXlsxColumnWidths(),
-    });
-    const sheet = sheetXmlOf(bytes);
-
-    // 文字列セル。
-    expect(sheet).toContain('<c r="A1" t="inlineStr"><is><t xml:space="preserve">請求書</t></is></c>');
-    expect(sheet).toContain('<c r="B2" t="inlineStr"><is><t xml:space="preserve">202612-001</t></is></c>');
-    expect(sheet).toContain(
-      '<c r="B3" t="inlineStr"><is><t xml:space="preserve">株式会社テスト 御中</t></is></c>',
+describe('createStyledXlsx + invoiceXlsxSpec', () => {
+  it('xl/styles.xml にフォント・塗り・罫線・表示形式を入れる', () => {
+    const entries = readZip(build());
+    expect([...entries.keys()]).toContain('xl/styles.xml');
+    expect(decoder.decode(entries.get('[Content_Types].xml'))).toContain(
+      '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>',
     );
-    expect(sheet).toContain('<c r="B9" t="inlineStr"><is><t xml:space="preserve">作業</t></is></c>');
-    expect(sheet).toContain('<c r="G9" t="inlineStr"><is><t xml:space="preserve">10%</t></is></c>');
-    expect(sheet).toContain('<c r="G10" t="inlineStr"><is><t xml:space="preserve">8%（軽減）</t></is></c>');
-    expect(sheet).toContain('<c r="G11" t="inlineStr"><is><t xml:space="preserve">非課税</t></is></c>');
-    expect(sheet).toContain('<c r="G13" t="inlineStr"><is><t xml:space="preserve">小計</t></is></c>');
-    expect(sheet).toContain('<c r="A18" t="inlineStr"><is><t xml:space="preserve">備考</t></is></c>');
-    expect(sheet).toContain(
-      '<c r="B18" t="inlineStr"><is><t xml:space="preserve">お世話になっております。',
-    );
-    expect(sheet).toContain(
-      '<c r="B19" t="inlineStr"><is><t xml:space="preserve">みずほ銀行 本店 普通 1234567</t></is></c>',
+    expect(decoder.decode(entries.get('xl/_rels/workbook.xml.rels'))).toContain(
+      'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"',
     );
 
-    // 数値セル（数値型。タグに t が付かない）。
-    expect(sheet).toContain('<c r="A9"><v>1</v></c>');
-    expect(sheet).toContain('<c r="C9"><v>2.5</v></c>');
-    expect(sheet).toContain('<c r="E9"><v>10000</v></c>');
-    expect(sheet).toContain('<c r="F9"><v>25000</v></c>');
-    expect(sheet).toContain('<c r="H13"><v>27300</v></c>');
-    expect(sheet).toContain('<c r="H14"><v>2500</v></c>');
-    expect(sheet).toContain('<c r="H16"><v>29920</v></c>');
-    // null のセルは書かない（税率の隣の H 列など）。
-    expect(sheet).not.toContain('r="H9"');
-
-    // 列幅は sheetViews の後、sheetData の前に置く。
-    const cols = '<cols><col min="1" max="1" width="6" customWidth="1"/><col min="2" max="2" width="34" customWidth="1"/>';
-    expect(sheet).toContain(cols);
-    expect(sheet).toContain('<col min="8" max="8" width="14" customWidth="1"/>');
-    expect(sheet.indexOf('</sheetViews>')).toBeLessThan(sheet.indexOf('<cols>'));
-    expect(sheet.indexOf('</cols>')).toBeLessThan(sheet.indexOf('<sheetData>'));
-
-    const workbook = readZip(bytes).get('xl/workbook.xml');
-    expect(workbook && decoder.decode(workbook)).toContain('<sheet name="請求書" sheetId="1" r:id="rId1"/>');
+    const styles = decoder.decode(entries.get('xl/styles.xml'));
+    // カスタム表示形式は 164 以降。
+    expect(styles).toContain('<numFmt numFmtId="164" formatCode="¥#,##0"/>');
+    expect(styles).toContain('<numFmt numFmtId="165" formatCode="0.###"/>');
+    // 見出し帯と合計の背景色。
+    expect(styles).toContain('<fgColor rgb="FFEEF1F5"/>');
+    expect(styles).toContain('<fgColor rgb="FFF3F5F8"/>');
+    // 太字・ポイント指定・罫線の太さ。
+    expect(styles).toContain('<sz val="24"/>');
+    expect(styles).toContain('<left style="thin">');
+    expect(styles).toContain('<top style="medium">');
+    // 必須の先頭2つの塗り（none / gray125）。
+    expect(styles).toContain('<fill><patternFill patternType="none"/></fill>');
+    expect(styles).toContain('<fill><patternFill patternType="gray125"/></fill>');
   });
 
-  it('列幅を渡さなければ cols を出さない（一覧の Excel は従来どおり）', () => {
-    const sheet = sheetXmlOf(createXlsx([['請求書番号']], '請求書一覧'));
+  it('セルの s= からフォント・塗り・罫線・金額書式が引ける', () => {
+    const bytes = build();
+    const cells = cellsOf(partOf(bytes, 'xl/worksheets/sheet1.xml'));
+    const tables = styleTables(partOf(bytes, 'xl/styles.xml'));
+    const style = (ref: string) => styleOf(tables, cells.get(ref)!);
 
-    expect(sheet).not.toContain('<cols>');
-    expect(sheet).toContain('<sheetData><row r="1">');
+    // タイトルは 24pt 太字。
+    expect(style('A1').font).toContain('<b/>');
+    expect(style('A1').font).toContain('<sz val="24"/>');
+    // 宛先は 16pt 太字 + 下罫線 medium。
+    expect(style('A5').font).toContain('<sz val="16"/>');
+    expect(style('A5').border).toContain('<bottom style="medium">');
+    // ご請求金額の帯は背景 EEF1F5、上罫線 medium・下罫線 thin。
+    expect(style('A10').fill).toContain('FFEEF1F5');
+    expect(style('A10').border).toContain('<top style="medium">');
+    expect(style('H10').fill).toContain('FFEEF1F5');
+    expect(style('A10').border).toContain('<bottom style="thin">');
+    // 明細の見出しは太字 + 背景 + 全罫線。
+    expect(style('B12').font).toContain('<b/>');
+    expect(style('B12').fill).toContain('FFEEF1F5');
+    expect(style('B12').border).toContain('<left style="thin">');
+    expect(style('B12').border).toContain('<right style="thin">');
+    // 明細は罫線だけのセルも含めて全辺 thin。偶数行は薄い背景。
+    expect(style('H13').border).toContain('<bottom style="thin">');
+    expect(style('B13').fill).not.toContain('solid');
+    expect(style('B14').fill).toContain('FFFAFBFC');
+    // 合計行は塗り + 上下 medium、11pt 太字。
+    expect(style('G21').fill).toContain('FFF3F5F8');
+    expect(style('G21').border).toContain('<top style="medium">');
+    expect(style('G21').border).toContain('<bottom style="medium">');
+    expect(style('G21').font).toContain('<b/>');
+    expect(style('G21').font).toContain('<sz val="11"/>');
+
+    // 金額・数量は数値セル + 表示形式。
+    expect(cells.get('G10')).toMatchObject({ number: 29920, text: null });
+    expect(style('G10').numFmt).toBe('¥#,##0');
+    expect(style('F13').numFmt).toBe('¥#,##0');
+    expect(style('H21').numFmt).toBe('¥#,##0');
+    expect(style('C13').numFmt).toBe('0.###');
+    expect(cells.get('C13')?.number).toBe(2.5);
+  });
+
+  it('列幅・行の高さ・印刷設定・フッタをシート XML に正しい順序で入れる', () => {
+    const sheet = partOf(build(), 'xl/worksheets/sheet1.xml');
+
+    expect(sheet).toContain('<col min="1" max="1" width="5" customWidth="1"/>');
+    expect(sheet).toContain('<col min="2" max="2" width="28" customWidth="1"/>');
+    expect(sheet).toContain('<col min="8" max="8" width="14" customWidth="1"/>');
+    // 帳票の余白に合わせた行の高さ。
+    expect(sheet).toContain('<row r="1" ht="34" customHeight="1">');
+    expect(sheet).toContain('<row r="5" ht="24" customHeight="1">');
+    expect(sheet).toContain('<row r="10" ht="30" customHeight="1">');
+    expect(sheet).toContain('<row r="12" ht="18" customHeight="1">');
+    expect(sheet).toContain('<row r="13" ht="18" customHeight="1">');
+
+    expect(sheet).toContain('<printOptions horizontalCentered="1"/>');
+    expect(sheet).toContain('<pageMargins left="0.59" right="0.59" top="0.59" bottom="0.59"');
+    expect(sheet).toContain('<pageSetup paperSize="9" orientation="portrait" fitToWidth="1" fitToHeight="0"/>');
+    expect(sheet).toContain('<headerFooter><oddFooter>&amp;R&amp;P / &amp;N</oddFooter></headerFooter>');
+    // 幅を用紙に合わせるための sheetPr。
+    expect(sheet).toContain('<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>');
+
+    // 要素の順序（sheetViews → cols → sheetData → mergeCells → printOptions → pageMargins → pageSetup → headerFooter）。
+    const order = [
+      '<sheetPr>',
+      '<sheetViews>',
+      '<cols>',
+      '<sheetData>',
+      '</sheetData>',
+      '<mergeCells',
+      '<printOptions',
+      '<pageMargins',
+      '<pageSetup',
+      '<headerFooter',
+    ].map((tag) => sheet.indexOf(tag));
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+    expect(order.every((position) => position >= 0)).toBe(true);
+
+    expect(partOf(build(), 'xl/workbook.xml')).toContain('<sheet name="請求書" sheetId="1" r:id="rId1"/>');
+  });
+
+  it('スタイルを1つも使わなければ styles.xml を書かない（素の表のまま）', () => {
+    const entries = readZip(createStyledXlsx({ rows: [['請求書番号', '金額'], ['INV-001', 11000]] }, '一覧'));
+
+    expect([...entries.keys()]).toEqual([
+      '[Content_Types].xml',
+      '_rels/.rels',
+      'xl/workbook.xml',
+      'xl/_rels/workbook.xml.rels',
+      'xl/worksheets/sheet1.xml',
+    ]);
   });
 });

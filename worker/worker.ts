@@ -2,9 +2,9 @@ import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { formatQuantity, todayISO } from '../shared/calc';
 import { csvCell } from '../shared/csv';
-import { invoiceXlsxColumnWidths, invoiceXlsxRows } from '../shared/invoice-xlsx';
+import { invoiceXlsxSpec } from '../shared/invoice-xlsx';
 import type { Settings } from '../shared/types';
-import { createXlsx } from '../shared/xlsx';
+import { createStyledXlsx, createXlsx } from '../shared/xlsx';
 import type { XlsxCell } from '../shared/xlsx';
 import {
   MAX_ITEM_NAME,
@@ -749,7 +749,7 @@ app.get('/api/invoices/export.xlsx', async (c) => {
   });
 });
 
-/** 請求書1件の「Excel」。一覧の `.xlsx` と同じ仕組みで、帳票の中身をそのまま表にする。 */
+/** 請求書1件の「Excel」。帳票と同じ A4 1枚のレイアウトを、スタイル付きの `.xlsx` で返す。 */
 app.get('/api/invoices/:id/xlsx', async (c) => {
   const id = int(c.req.param('id'));
   const owner = (await accountUserId(c))!;
@@ -757,9 +757,7 @@ app.get('/api/invoices/:id/xlsx', async (c) => {
   if (!invoice) return c.json({ error: '請求書が見つかりません' }, 404);
   const settings = await repo.getSettings(c.env.DB, owner);
 
-  const body = createXlsx(invoiceXlsxRows(invoice, settings), '請求書', {
-    columnWidths: invoiceXlsxColumnWidths(),
-  });
+  const body = createStyledXlsx(invoiceXlsxSpec(invoice, settings), '請求書');
   const fileName = safeFileName(`請求書_${invoice.number}_${invoice.customer.name}.xlsx`);
   return new Response(body, {
     headers: {
