@@ -24,43 +24,55 @@ const SESSION_SECRET = 'test-session-secret';
 
 type SQLValue = string | number | bigint | null | Uint8Array;
 
+interface BoundStatement {
+  sql: string;
+  values: SQLValue[];
+}
+
 function d1(db: DatabaseSync): D1Database {
+  const execute = (sql: string, values: SQLValue[]) => {
+    const result = db.prepare(sql).run(...values);
+    return { meta: { changes: Number(result.changes), last_row_id: Number(result.lastInsertRowid) } };
+  };
   const statement = (sql: string, values: SQLValue[]) => ({
+    sql,
+    values,
     bind: (...bound: unknown[]) => statement(sql, bound as SQLValue[]),
     first: async <T,>() => (db.prepare(sql).get(...values) as T | undefined) ?? null,
     all: async <T,>() => ({ results: db.prepare(sql).all(...values) as T[] }),
-    run: async () => {
-      const result = db.prepare(sql).run(...values);
-      return { meta: { changes: Number(result.changes), last_row_id: Number(result.lastInsertRowid) } };
-    },
+    run: async () => execute(sql, values),
   });
-  return { prepare: (sql: string) => statement(sql, []) } as unknown as D1Database;
+  return {
+    prepare: (sql: string) => statement(sql, []),
+    // createInvoice は請求書と監査ログを1つの batch で確定させる（issue #68）。
+    // D1 と同じく、途中で失敗したら全部巻き戻す。
+    batch: async (statements: BoundStatement[]) => {
+      db.exec('BEGIN');
+      try {
+        const results = statements.map((entry) => execute(entry.sql, entry.values));
+        db.exec('COMMIT');
+        return results;
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
+    },
+  } as unknown as D1Database;
 }
 
 const UNIQUE = 'D1_ERROR: UNIQUE constraint failed: invoices.owner_id, invoices.number';
 
-/** 最初の `failInserts` 回だけ、請求書の INSERT を UNIQUE 違反にする（競合の再現）。 */
+/** 最初の `failInserts` 回だけ、請求書の INSERT を含む batch を UNIQUE 違反にする（競合の再現）。 */
 function flaky(database: D1Database, failInserts: number): D1Database {
   let remaining = failInserts;
   return {
-    prepare: (sql: string) => {
-      const statement = database.prepare(sql);
-      if (!/INSERT INTO invoices/i.test(sql)) return statement;
-      return {
-        bind: (...values: unknown[]) => {
-          const bound = statement.bind(...values);
-          return {
-            ...bound,
-            run: async () => {
-              if (remaining > 0) {
-                remaining -= 1;
-                throw new Error(UNIQUE);
-              }
-              return bound.run();
-            },
-          };
-        },
-      } as unknown as ReturnType<D1Database['prepare']>;
+    prepare: (sql: string) => database.prepare(sql),
+    batch: (statements: BoundStatement[]) => {
+      if (remaining > 0 && statements.some((entry) => /INSERT INTO invoices/i.test(entry.sql))) {
+        remaining -= 1;
+        return Promise.reject(new Error(UNIQUE));
+      }
+      return (database.batch as unknown as (list: BoundStatement[]) => Promise<unknown[]>)(statements);
     },
   } as unknown as D1Database;
 }
