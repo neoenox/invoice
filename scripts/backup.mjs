@@ -16,7 +16,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildManifest, formatStamp, isInside, kvKeyToPath, selectExpired } from './backup-lib.mjs';
+import { buildManifest, formatStamp, isInside, isStale, kvKeyToPath, newestStamp, selectExpired } from './backup-lib.mjs';
 
 const ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const WRANGLER = path.join(ROOT, 'node_modules', 'wrangler', 'bin', 'wrangler.js');
@@ -46,6 +46,54 @@ const outDir = path.resolve(out);
 if (isInside(ROOT, outDir)) {
   console.error(`バックアップ先はリポジトリの外にしてください: ${outDir}`);
   process.exit(2);
+}
+
+const maxAgeHours = Math.max(1, Number(value('max-age-hours', '36')) || 36);
+
+async function postWebhook(message) {
+  const url = process.env.BACKUP_WEBHOOK_URL;
+  if (!url || dryRun) return;
+  try {
+    await fetch(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ text: message, content: message }),
+    });
+  } catch (error) {
+    console.error(`通知に失敗しました: ${error instanceof Error ? error.message : error}`);
+  }
+}
+
+/** 失敗をファイルに残し、webhook があれば通知する。 */
+async function notifyFailure(message) {
+  if (dryRun) return;
+  fs.mkdirSync(outDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(outDir, 'last-error.json'),
+    `${JSON.stringify({ at: new Date().toISOString(), message }, null, 2)}\n`,
+  );
+  await postWebhook(message);
+}
+
+/** 最新のバックアップが新しいかだけを見る（wrangler を呼ばない）。 */
+async function check() {
+  const names = fs.existsSync(outDir)
+    ? fs
+        .readdirSync(outDir, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => entry.name)
+    : [];
+  const latest = newestStamp(names);
+  const stale = isStale(latest?.date ?? null, new Date(), maxAgeHours);
+  const manifest = latest ? path.join(outDir, latest.name, 'manifest.json') : '';
+  const ok = !stale && Boolean(manifest) && fs.existsSync(manifest);
+  const age = latest ? ((Date.now() - latest.date.getTime()) / 3_600_000).toFixed(1) : '-';
+  console.log(`${ok ? 'OK' : 'NG'}: 最新 ${latest?.name ?? 'なし'}（${age} 時間前、しきい値 ${maxAgeHours}h）`);
+  if (!ok) {
+    await notifyFailure(`invoice バックアップが古いか欠けています（最新: ${latest?.name ?? 'なし'}、${age} 時間前）`);
+    return 1;
+  }
+  return 0;
 }
 
 const stamp = formatStamp();
@@ -86,7 +134,7 @@ function listKvKeys() {
   }
 }
 
-function main() {
+async function main() {
   if (!dryRun) fs.mkdirSync(kvDir, { recursive: true });
   console.log(`バックアップ先: ${targetDir}`);
 
@@ -136,12 +184,29 @@ function main() {
   }
 
   console.log(`完了: D1 ${d1.bytes} bytes / KV ${kvFiles.length} 件`);
+
+  // 5. 状態を残す（--check と障害調査用）
+  fs.writeFileSync(
+    path.join(outDir, 'last-run.json'),
+    `${JSON.stringify({ at: new Date().toISOString(), stamp, d1Bytes: d1.bytes, kvCount: kvFiles.length }, null, 2)}\n`,
+  );
+  fs.rmSync(path.join(outDir, 'last-error.json'), { force: true });
+  if (process.env.BACKUP_NOTIFY === 'always') {
+    await postWebhook(`invoice バックアップ成功: ${stamp}（D1 ${d1.bytes} bytes / KV ${kvFiles.length} 件）`);
+  }
+
   return 0;
 }
 
-try {
-  process.exitCode = main();
-} catch (error) {
-  console.error(`バックアップに失敗しました: ${error instanceof Error ? error.message : error}`);
-  process.exitCode = 1;
+if (flag('check')) {
+  process.exitCode = await check();
+} else {
+  try {
+    process.exitCode = await main();
+  } catch (error) {
+    const message = `バックアップに失敗しました: ${error instanceof Error ? error.message : error}`;
+    console.error(message);
+    await notifyFailure(message);
+    process.exitCode = 1;
+  }
 }

@@ -41,7 +41,7 @@ jobs:
         run: npm run typecheck
 
       - name: Test
-        run: npx vitest run --exclude tests/pdf.e2e.test.ts
+        run: npm test
 
       - name: Build
         run: npm run build
@@ -72,11 +72,38 @@ jobs:
         env:
           CHROME_PATH: /usr/bin/google-chrome
 
+  ui:
+    name: UI（E2E）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci --no-audit --no-fund
+
+      - name: Chrome と日本語フォント
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fonts-noto-cjk
+          test -x /usr/bin/google-chrome
+
+      - name: Build
+        run: npm run build
+
+      - name: UI E2E（発行済みの読み取り専用・数量エラー・sandbox）
+        run: npx vitest run tests/ui.e2e.test.ts
+        env:
+          CHROME_PATH: /usr/bin/google-chrome
+
   deploy:
     name: デプロイ
     # PR ではデプロイしない（main への push と手動実行のみ）
     if: github.event_name != 'pull_request'
-    needs: [check, pdf]
+    needs: [check, pdf, ui]
     runs-on: ubuntu-latest
     environment: production
     steps:
