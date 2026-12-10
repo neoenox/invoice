@@ -338,3 +338,119 @@ describe('請求書一覧（実ブラウザ）', () => {
     await page.close();
   }, 60_000);
 });
+
+describe('キーボードと読み上げ（実ブラウザ）', () => {
+  it('明細の操作ボタンは行番号付きの名前を持つ', async () => {
+    const page = await open(`#/invoices/${draftId}`);
+    await page.waitForSelector('table.lines-input tbody tr:first-child td.c-ops button', { timeout: 15_000 });
+
+    const labels = await page.$$eval('table.lines-input tbody tr:first-child td.c-ops button', (elements) =>
+      elements.map((element) => element.getAttribute('aria-label') ?? ''),
+    );
+    expect(labels).toHaveLength(4);
+    expect(labels[0]).toContain('1行目');
+    expect(labels[0]).toContain('上へ移動');
+    expect(labels[3]).toContain('1行目');
+    expect(labels[3]).toContain('削除');
+
+    await page.close();
+  }, 60_000);
+
+  it('入力/プレビューのタブは ←→ と Home / End で切り替わる', async () => {
+    // タブは狭い画面でだけ表示される（広い画面では常に入力とプレビューを並べる）。
+    const page = await openMobile(`#/invoices/${draftId}`);
+    await page.waitForSelector('#tab-form', { timeout: 15_000 });
+
+    expect(await page.$eval('#tab-form', (element) => element.getAttribute('aria-controls'))).toBe('panel-form');
+    expect(await page.$eval('#tab-preview', (element) => element.getAttribute('aria-controls'))).toBe('panel-preview');
+    expect(await page.$eval('#tab-form', (element) => (element as HTMLButtonElement).tabIndex)).toBe(0);
+    expect(await page.$eval('#tab-preview', (element) => (element as HTMLButtonElement).tabIndex)).toBe(-1);
+
+    const selected = () =>
+      page.evaluate(() => (document.querySelector('#tab-preview')?.getAttribute('aria-selected') ?? '') === 'true');
+    const activeId = () => page.evaluate(() => document.activeElement?.id ?? '');
+
+    await page.focus('#tab-form');
+    await page.keyboard.press('ArrowRight');
+    await page.waitForFunction(
+      () => document.querySelector('#tab-preview')?.getAttribute('aria-selected') === 'true',
+      { timeout: 10_000 },
+    );
+    expect(await selected()).toBe(true);
+    expect(await activeId()).toBe('tab-preview');
+
+    await page.keyboard.press('ArrowLeft');
+    await page.waitForFunction(
+      () => document.querySelector('#tab-form')?.getAttribute('aria-selected') === 'true',
+      { timeout: 10_000 },
+    );
+    expect(await activeId()).toBe('tab-form');
+
+    await page.keyboard.press('End');
+    await page.waitForFunction(
+      () => document.querySelector('#tab-preview')?.getAttribute('aria-selected') === 'true',
+      { timeout: 10_000 },
+    );
+    expect(await activeId()).toBe('tab-preview');
+
+    await page.keyboard.press('Home');
+    await page.waitForFunction(
+      () => document.querySelector('#tab-form')?.getAttribute('aria-selected') === 'true',
+      { timeout: 10_000 },
+    );
+    expect(await activeId()).toBe('tab-form');
+    expect(await page.$eval('#tab-form', (element) => (element as HTMLButtonElement).tabIndex)).toBe(0);
+
+    await page.close();
+  }, 60_000);
+
+  it('発行前ダイアログはフォーカスを閉じ込め、閉じると元のボタンに戻る', async () => {
+    const page = await open(`#/invoices/${draftId}`);
+    const pdfButton = await page.waitForSelector('.editor-topbar button.btn-primary', { timeout: 15_000 });
+    if (!pdfButton) {
+      throw new Error('PDF出力ボタンが見つかりません');
+    }
+    await pdfButton.click();
+    await page.waitForSelector('.publish-dialog', { timeout: 10_000 });
+
+    const focusInDialog = () =>
+      page.evaluate(() => {
+        const dialog = document.querySelector('.publish-dialog');
+        return dialog !== null && dialog.contains(document.activeElement);
+      });
+    expect(await focusInDialog()).toBe(true);
+
+    for (let index = 0; index < 5; index += 1) {
+      await page.keyboard.press('Tab');
+      expect(await focusInDialog()).toBe(true);
+    }
+    await page.keyboard.down('Shift');
+    await page.keyboard.press('Tab');
+    await page.keyboard.up('Shift');
+    expect(await focusInDialog()).toBe(true);
+
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => document.querySelector('.publish-dialog') === null, { timeout: 10_000 });
+    expect(await page.evaluate(() => document.activeElement?.className ?? '')).toContain('btn-primary');
+
+    await page.close();
+  }, 60_000);
+
+  it('数量エラーのバナーは role="alert" で読み上げられる', async () => {
+    const page = await open(`#/invoices/${draftId}`);
+    const input = await page.waitForSelector('table.lines-input tbody tr:first-child td.c-qty input', {
+      timeout: 15_000,
+    });
+    if (!input) {
+      throw new Error('数量の入力欄が見つかりません');
+    }
+
+    await input.click({ count: 3 });
+    await input.type('1,000');
+    await page.waitForSelector('.error-banner', { timeout: 10_000 });
+    expect(await page.$eval('.error-banner', (element) => element.getAttribute('role'))).toBe('alert');
+    expect(await page.$eval('.error-banner', (element) => element.textContent ?? '')).toContain('数量は数字');
+
+    await page.close();
+  }, 60_000);
+});
