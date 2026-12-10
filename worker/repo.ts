@@ -388,6 +388,33 @@ function insertLines(db: D1Database, invoiceId: number, lines: InvoiceLine[], gu
   );
 }
 
+/**
+ * 明細を、同じ batch で直前に INSERT した請求書にまとめて入れる（issue #68）。
+ *
+ * 請求書の id は INSERT の後でしか分からないので、`insertLines` の id 引数を
+ * 「同じ owner の最新の請求書」を引く SQL 式に置き換えた版。監査リースで所有者ごとの
+ * 同時実行は直列化されているので、最新 = この batch で入れた請求書になる。
+ */
+function insertLinesForLatest(db: D1Database, owner: number, lines: InvoiceLine[]) {
+  const statement = db.prepare(
+    `INSERT INTO invoice_lines (invoice_id, position, item_id, name, quantity_milli, unit, unit_price, tax_rate, tax_category)
+     SELECT (SELECT MAX(id) FROM invoices WHERE owner_id = ?), ?, ?, ?, ?, ?, ?, ?, ?`,
+  );
+  return lines.map((line, index) =>
+    statement.bind(
+      owner,
+      index,
+      line.item_id,
+      line.name,
+      line.quantity_milli,
+      line.unit,
+      line.unit_price,
+      line.tax_rate,
+      line.tax_category ?? '',
+    ),
+  );
+}
+
 /** 監査ログの対象。請求書以外の変更は entity / entityId で表す（issue #21）。 */
 export type AuditEntity = 'invoice' | 'customer' | 'item' | 'settings' | 'user';
 
@@ -402,6 +429,18 @@ async function sha256Hex(text: string): Promise<string> {
   return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
+/** `auditStatement` の追加オプション。 */
+interface AuditStatementOptions {
+  /**
+   * entity_id / invoice_id を INSERT 時に SQL 式で埋める（issue #68）。
+   * 請求書の作成・複製は請求書 INSERT と監査 INSERT を1つの batch で確定させるため、
+   * 監査を組み立てる時点では請求書の id が分からない。このときハッシュ入力の id 部分は空に
+   * なり、その入力を `hash_input` に保存して `verifyAuditChain` が検算できるようにする
+   * （＝この行は entity_id / invoice_id 列がハッシュの対象外になる）。
+   */
+  entityIdSql?: { sql: string; params: unknown[] };
+}
+
 /**
  * 監査ログ1行分の INSERT。請求書を削除しても履歴は残す。
  *
@@ -411,6 +450,7 @@ async function sha256Hex(text: string): Promise<string> {
  * 監査リース（`withAuditLease`）で直列化する（issue #42）。
  *
  * `guard` を渡すと、条件が真のときだけ INSERT する（同じ batch の更新が効いたかに連動させる）。
+ * `options.entityIdSql` を渡すと entity_id / invoice_id を SQL 式で埋める（issue #68）。
  */
 async function auditStatement(
   db: D1Database,
@@ -421,6 +461,7 @@ async function auditStatement(
   after: unknown,
   actor?: string | null,
   guard?: Guard,
+  options?: AuditStatementOptions,
 ) {
   const at = new Date().toISOString();
   const beforeJson = before === undefined ? null : JSON.stringify(before);
@@ -430,24 +471,49 @@ async function auditStatement(
     .bind(owner)
     .first<{ hash: string }>();
   const prevHash = last?.hash ?? '';
-  const hash = await sha256Hex(
-    [
-      prevHash,
-      owner,
-      target.entity,
-      target.entityId ?? '',
-      target.invoiceId ?? '',
-      action,
-      beforeJson ?? '',
-      afterJson ?? '',
-      at,
-      actor ?? '',
-    ].join('\u001f'),
-  );
+  const hashInput = [
+    prevHash,
+    owner,
+    target.entity,
+    target.entityId ?? '',
+    target.invoiceId ?? '',
+    action,
+    beforeJson ?? '',
+    afterJson ?? '',
+    at,
+    actor ?? '',
+  ].join('\u001f');
+  const hash = await sha256Hex(hashInput);
+  const columns =
+    'owner_id, entity, entity_id, invoice_id, action, before_json, after_json, at, actor, prev_hash, hash, hash_input';
+  const where = guard ? ` WHERE EXISTS (${guard.sql})` : '';
+
+  if (options?.entityIdSql) {
+    const { sql, params } = options.entityIdSql;
+    return db
+      .prepare(`INSERT INTO audit_log (${columns}) SELECT ?, ?, (${sql}), (${sql}), ?, ?, ?, ?, ?, ?, ?, ?${where}`)
+      .bind(
+        owner,
+        target.entity,
+        ...params,
+        ...params,
+        action,
+        beforeJson,
+        afterJson,
+        at,
+        actor ?? null,
+        prevHash,
+        hash,
+        hashInput,
+        ...(guard?.params ?? []),
+      );
+  }
+
+  // `hash_input` は id を後から埋める行だけ保存する。それ以外の行は列から同じ入力を組み直せるので NULL。
   return db
     .prepare(
-      `INSERT INTO audit_log (owner_id, entity, entity_id, invoice_id, action, before_json, after_json, at, actor, prev_hash, hash)
-       ${guard ? `SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (${guard.sql})` : 'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'}`,
+      `INSERT INTO audit_log (${columns})
+       ${guard ? `SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${where}` : 'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'}`,
     )
     .bind(
       owner,
@@ -461,6 +527,7 @@ async function auditStatement(
       actor ?? null,
       prevHash,
       hash,
+      null,
       ...(guard?.params ?? []),
     );
 }
@@ -579,7 +646,7 @@ export async function verifyAuditChain(db: D1Database, owner: number): Promise<n
   const rows = (
     await db
       .prepare(
-        'SELECT id, entity, entity_id, invoice_id, action, before_json, after_json, at, actor, prev_hash, hash FROM audit_log WHERE owner_id = ? ORDER BY id',
+        'SELECT id, entity, entity_id, invoice_id, action, before_json, after_json, at, actor, prev_hash, hash, hash_input FROM audit_log WHERE owner_id = ? ORDER BY id',
       )
       .bind(owner)
       .all<{
@@ -594,6 +661,7 @@ export async function verifyAuditChain(db: D1Database, owner: number): Promise<n
         actor: string | null;
         prev_hash: string;
         hash: string;
+        hash_input: string | null;
       }>()
   ).results ?? [];
 
@@ -602,19 +670,23 @@ export async function verifyAuditChain(db: D1Database, owner: number): Promise<n
     // チェーン導入前の行（hash が空）は検証対象外。最初の非空ハッシュから見る。
     if (row.hash === '') continue;
     if (row.prev_hash !== previous) return row.id;
+    // 請求書の作成・複製（issue #68）は、請求書 id が batch の中で決まるため id を空にした入力を
+    // `hash_input` に残している。その行は保存された入力をそのまま検算する（entity_id / invoice_id
+    // 列はハッシュの対象外になる）。それ以外の行は従来どおり列から入力を組み直す。
     const expected = await sha256Hex(
-      [
-        previous,
-        owner,
-        row.entity,
-        row.entity_id ?? '',
-        row.invoice_id ?? '',
-        row.action,
-        row.before_json ?? '',
-        row.after_json ?? '',
-        row.at,
-        row.actor ?? '',
-      ].join('\u001f'),
+      row.hash_input ??
+        [
+          previous,
+          owner,
+          row.entity,
+          row.entity_id ?? '',
+          row.invoice_id ?? '',
+          row.action,
+          row.before_json ?? '',
+          row.after_json ?? '',
+          row.at,
+          row.actor ?? '',
+        ].join('\u001f'),
     );
     if (expected !== row.hash) return row.id;
     previous = row.hash;
@@ -635,7 +707,13 @@ export class InvoiceNumberConflictError extends Error {
   }
 }
 
-/** 下書きを1件作る。番号は作成時に採番し、支払期限は翌月末を初期値にする。 */
+/**
+ * 下書きを1件作る。番号は作成時に採番し、支払期限は翌月末を初期値にする。
+ *
+ * 請求書・監査ログは1つの batch（トランザクション）で確定させる（issue #68）。
+ * 監査 INSERT が失敗すれば請求書も残らない。監査の entity_id は同じ batch で入れる請求書の
+ * id なので SQL の `MAX(id)` で埋める（`auditStatement` の `entityIdSql`）。
+ */
 export async function createInvoice(
   db: D1Database,
   owner: number,
@@ -643,43 +721,51 @@ export async function createInvoice(
   actor?: string | null,
 ): Promise<Invoice> {
   const settings = await getSettings(db, owner);
+  const dueDate = monthEnd(issueDate, 1);
   const now = new Date().toISOString();
 
-  // 採番は「既存の最大値 + 1」なので、同時に作ると同じ番号になる。
-  // 先に入れた側が勝ち、負けた側は読み直して次の番号でやり直す（issue #11）。
-  for (let attempt = 0; attempt < 5; attempt += 1) {
-    const number = nextInvoiceNumber(await existingNumbers(db, owner), issueDate);
-    try {
-      const result = await db
-        .prepare(
-          `INSERT INTO invoices (owner_id, number, issue_date, due_date, status, customer_json, note, created_at, updated_at)
-           VALUES (?, ?, ?, ?, 'draft', ?, ?, ?, ?)`,
-        )
-        .bind(
-          owner,
-          number,
-          issueDate,
-          monthEnd(issueDate, 1),
-          JSON.stringify(EMPTY_CUSTOMER),
-          settings.default_note,
-          now,
-          now,
-        )
-        .run();
-      const id = Number(result.meta.last_row_id);
-      const created = (await getInvoice(db, owner, id))!;
-      // 監査鎖の衝突で採番のやり直しに入ると請求書が二重にできるので、ここで先に片付ける。
-      await withAuditLease(db, owner, async () => {
-        await (
-          await auditStatement(db, owner, { entity: 'invoice', entityId: id, invoiceId: id }, 'create', undefined, created, actor)
-        ).run();
-      });
-      return created;
-    } catch (error) {
-      if (!isUniqueViolation(error)) throw error;
+  return withAuditLease(db, owner, async () => {
+    // 採番は「既存の最大値 + 1」なので、同時に作ると同じ番号になる。
+    // 先に入れた側が勝ち、負けた側は読み直して次の番号でやり直す（issue #11）。
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const number = nextInvoiceNumber(await existingNumbers(db, owner), issueDate);
+      try {
+        const results = await db.batch([
+          db
+            .prepare(
+              `INSERT INTO invoices (owner_id, number, issue_date, due_date, status, customer_json, note, created_at, updated_at)
+               VALUES (?, ?, ?, ?, 'draft', ?, ?, ?, ?)`,
+            )
+            .bind(owner, number, issueDate, dueDate, JSON.stringify(EMPTY_CUSTOMER), settings.default_note, now, now),
+          await auditStatement(
+            db,
+            owner,
+            { entity: 'invoice', entityId: null, invoiceId: null },
+            'create',
+            undefined,
+            {
+              number,
+              issue_date: issueDate,
+              due_date: dueDate,
+              status: 'draft',
+              customer: EMPTY_CUSTOMER,
+              note: settings.default_note,
+              lines: [],
+            },
+            actor,
+            undefined,
+            { entityIdSql: { sql: 'SELECT MAX(id) FROM invoices WHERE owner_id = ?', params: [owner] } },
+          ),
+        ]);
+        const id = Number(results[0]?.meta.last_row_id);
+        return (await getInvoice(db, owner, id))!;
+      } catch (error) {
+        // 採番の衝突だけやり直す。他の失敗は batch ごと巻き戻るので、請求書も監査も残らない。
+        if (!isUniqueViolation(error)) throw error;
+      }
     }
-  }
-  throw new InvoiceNumberConflictError();
+    throw new InvoiceNumberConflictError();
+  });
 }
 
 /**
@@ -810,6 +896,12 @@ export async function saveInvoice(
   });
 }
 
+/**
+ * 発行済みの請求書を複製して下書きを作る（issue #6）。
+ *
+ * 請求書・明細・監査ログを1つの batch（トランザクション）で確定させる（issue #68）。
+ * 明細の invoice_id は同じ batch で入れた請求書を `MAX(id)` で引く（`insertLinesForLatest`）。
+ */
 export async function duplicateInvoice(
   db: D1Database,
   owner: number,
@@ -819,42 +911,50 @@ export async function duplicateInvoice(
   const source = await getInvoice(db, owner, id);
   if (!source) return null;
   const issueDate = todayISO();
+  const dueDate = monthEnd(issueDate, 1);
   const now = new Date().toISOString();
 
-  // 複製でも採番するので、作成と同じく衝突したら読み直してやり直す。
-  let number = '';
-  let result: D1Result | null = null;
-  for (let attempt = 0; attempt < 5 && !result; attempt += 1) {
-    number = nextInvoiceNumber(await existingNumbers(db, owner), issueDate);
-    try {
-      result = await db
-        .prepare(
-          `INSERT INTO invoices (owner_id, number, issue_date, due_date, status, customer_json, note, created_at, updated_at)
-           VALUES (?, ?, ?, ?, 'draft', ?, ?, ?, ?)`,
-        )
-        .bind(owner, number, issueDate, monthEnd(issueDate, 1), JSON.stringify(source.customer), source.note, now, now)
-        .run();
-    } catch (error) {
-      if (!isUniqueViolation(error)) throw error;
+  return withAuditLease(db, owner, async () => {
+    // 複製でも採番するので、作成と同じく衝突したら読み直してやり直す。
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const number = nextInvoiceNumber(await existingNumbers(db, owner), issueDate);
+      try {
+        const results = await db.batch([
+          db
+            .prepare(
+              `INSERT INTO invoices (owner_id, number, issue_date, due_date, status, customer_json, note, created_at, updated_at)
+               VALUES (?, ?, ?, ?, 'draft', ?, ?, ?, ?)`,
+            )
+            .bind(owner, number, issueDate, dueDate, JSON.stringify(source.customer), source.note, now, now),
+          ...insertLinesForLatest(db, owner, source.lines),
+          await auditStatement(
+            db,
+            owner,
+            { entity: 'invoice', entityId: null, invoiceId: null },
+            'duplicate',
+            { from: id },
+            {
+              number,
+              issue_date: issueDate,
+              due_date: dueDate,
+              status: 'draft',
+              customer: source.customer,
+              note: source.note,
+              lines: source.lines,
+            },
+            actor,
+            undefined,
+            { entityIdSql: { sql: 'SELECT MAX(id) FROM invoices WHERE owner_id = ?', params: [owner] } },
+          ),
+        ]);
+        const newId = Number(results[0]?.meta.last_row_id);
+        return (await getInvoice(db, owner, newId))!;
+      } catch (error) {
+        if (!isUniqueViolation(error)) throw error;
+      }
     }
-  }
-  if (!result) throw new InvoiceNumberConflictError();
-  const newId = Number(result.meta.last_row_id);
-  const copy = {
-    ...source,
-    number,
-    issue_date: issueDate,
-    due_date: monthEnd(issueDate, 1),
-    status: 'draft',
-  };
-  const statements = insertLines(db, newId, source.lines);
-  if (statements.length) await db.batch(statements);
-  await withAuditLease(db, owner, async () => {
-    await (
-      await auditStatement(db, owner, { entity: 'invoice', entityId: newId, invoiceId: newId }, 'duplicate', { from: id }, copy, actor)
-    ).run();
+    throw new InvoiceNumberConflictError();
   });
-  return getInvoice(db, owner, newId);
 }
 
 export async function deleteInvoice(
