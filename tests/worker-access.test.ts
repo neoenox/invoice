@@ -18,6 +18,8 @@ import { app } from '../worker/worker';
 
 const MIGRATIONS = path.resolve(process.cwd(), 'migrations');
 const TEAM_DOMAIN = 'https://example.cloudflareaccess.com';
+/** 壊れた JWKS を返す別ドメイン（鍵キャッシュをドメインで分けるため）。 */
+const BROKEN_TEAM_DOMAIN = 'https://broken.cloudflareaccess.com';
 const AUDIENCE = 'test-audience';
 const SESSION_SECRET = 'test-session-secret';
 const KID = 'test-kid';
@@ -47,6 +49,8 @@ function base64url(input: Uint8Array | string): string {
 
 let privateKey: CryptoKey;
 let publicJwk: Record<string, unknown>;
+/** ドメインごとの JWKS（テストから差し替える）。 */
+const jwksByDomain: Record<string, unknown[]> = {};
 
 beforeAll(async () => {
   const pair = await crypto.subtle.generateKey(
@@ -57,11 +61,20 @@ beforeAll(async () => {
   privateKey = pair.privateKey;
   const jwk = await crypto.subtle.exportKey('jwk', pair.publicKey);
   publicJwk = { ...jwk, kid: KID, alg: 'RS256' };
+  jwksByDomain[TEAM_DOMAIN] = [publicJwk];
+  // kty が RSA でない鍵と、n が無い（importKey が例外を投げる）鍵。
+  // どちらも 500 にせず 401 にする。
+  jwksByDomain[BROKEN_TEAM_DOMAIN] = [
+    { kid: KID, kty: 'EC', n: 'AQAB', e: 'AQAB', alg: 'RS256' },
+    { kid: OTHER_KID, kty: 'RSA', e: 'AQAB', alg: 'RS256' },
+  ];
 
   vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
     const url = String(input);
-    if (url === `${TEAM_DOMAIN}/cdn-cgi/access/certs`) {
-      return new Response(JSON.stringify({ keys: [publicJwk] }), { headers: { 'Content-Type': 'application/json' } });
+    for (const [domain, keys] of Object.entries(jwksByDomain)) {
+      if (url === `${domain}/cdn-cgi/access/certs`) {
+        return new Response(JSON.stringify({ keys }), { headers: { 'Content-Type': 'application/json' } });
+      }
     }
     throw new Error(`unexpected fetch: ${url}`);
   });
@@ -76,6 +89,9 @@ interface TokenOptions {
   kid?: string;
   expiresIn?: number;
   audience?: string;
+  teamDomain?: string;
+  /** payload の上書き。`undefined` を渡すとそのクレームを落とす（必須クレームの検証用）。 */
+  claims?: Record<string, unknown>;
 }
 
 async function accessToken(options: TokenOptions = {}): Promise<string> {
@@ -83,11 +99,12 @@ async function accessToken(options: TokenOptions = {}): Promise<string> {
   const header = { alg: 'RS256', kid: options.kid ?? KID, typ: 'JWT' };
   const payload = {
     aud: options.audience ?? AUDIENCE,
-    iss: TEAM_DOMAIN,
+    iss: options.teamDomain ?? TEAM_DOMAIN,
     iat: now - 10,
     nbf: now - 10,
     exp: now + (options.expiresIn ?? 600),
     email: options.email ?? 'a@example.com',
+    ...options.claims,
   };
   const signingInput = `${base64url(JSON.stringify(header))}.${base64url(JSON.stringify(payload))}`;
   const signature = await crypto.subtle.sign(
@@ -126,7 +143,7 @@ function addUser(email: string, status: 'active' | 'pending' = 'active', role: '
   return Number(result.lastInsertRowid);
 }
 
-function accessEnv(): Env {
+function accessEnv(overrides: Partial<Env> = {}): Env {
   return {
     DB: database,
     ASSETS_KV: { get: async () => null, put: async () => undefined, delete: async () => undefined },
@@ -136,6 +153,7 @@ function accessEnv(): Env {
     TEAM_DOMAIN,
     POLICY_AUD: AUDIENCE,
     SESSION_SECRET,
+    ...overrides,
   } as unknown as Env;
 }
 
@@ -206,6 +224,58 @@ describe('Access のユーザー解決', () => {
   it('audience が違う JWT は 401', async () => {
     addUser('a@example.com');
     const response = await get('/api/invoices', accessEnv(), await accessToken({ audience: 'another-aud' }));
+    expect(response.status).toBe(401);
+  });
+
+  it('exp が無い JWT は 401（必須クレーム、issue #45）', async () => {
+    addUser('a@example.com');
+    const response = await get('/api/invoices', accessEnv(), await accessToken({ claims: { exp: undefined } }));
+    expect(response.status).toBe(401);
+  });
+
+  it('exp が数値でない JWT は 401', async () => {
+    addUser('a@example.com');
+    const response = await get('/api/invoices', accessEnv(), await accessToken({ claims: { exp: '2030-01-01T00:00:00Z' } }));
+    expect(response.status).toBe(401);
+  });
+
+  it('iss が無い JWT は 401', async () => {
+    addUser('a@example.com');
+    const response = await get('/api/invoices', accessEnv(), await accessToken({ claims: { iss: undefined } }));
+    expect(response.status).toBe(401);
+  });
+
+  it('iss が team domain と違う JWT は 401', async () => {
+    addUser('a@example.com');
+    const response = await get(
+      '/api/invoices',
+      accessEnv(),
+      await accessToken({ claims: { iss: 'https://someone-else.cloudflareaccess.com' } }),
+    );
+    expect(response.status).toBe(401);
+  });
+
+  it('nbf が数値でない JWT は 401', async () => {
+    addUser('a@example.com');
+    const response = await get('/api/invoices', accessEnv(), await accessToken({ claims: { nbf: 'soon' } }));
+    expect(response.status).toBe(401);
+  });
+
+  it('壊れた JWK（kty が RSA でない）でも 500 にせず 401', async () => {
+    addUser('a@example.com');
+    const env = accessEnv({ TEAM_DOMAIN: BROKEN_TEAM_DOMAIN });
+    const response = await get('/api/invoices', env, await accessToken({ teamDomain: BROKEN_TEAM_DOMAIN }));
+    expect(response.status).toBe(401);
+  });
+
+  it('壊れた JWK（n が無い）でも 500 にせず 401', async () => {
+    addUser('a@example.com');
+    const env = accessEnv({ TEAM_DOMAIN: BROKEN_TEAM_DOMAIN });
+    const response = await get(
+      '/api/invoices',
+      env,
+      await accessToken({ teamDomain: BROKEN_TEAM_DOMAIN, kid: OTHER_KID }),
+    );
     expect(response.status).toBe(401);
   });
 

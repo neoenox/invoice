@@ -9,7 +9,7 @@ import type { D1Database } from '@cloudflare/workers-types';
  *
  * 無料枠は1リクエスト CPU 10ms なので、回数は控えめにする代わりに
  *   - サーバー側の秘密（PASSWORD_PEPPER）をパスワードに前置する
- *   - ログイン失敗を KV で回数制限する
+ *   - ログイン失敗を D1（login_failures）で回数制限する
  * の2つで補う。DBとsecretの両方が漏れない限り総当たりできない。
  */
 
@@ -187,16 +187,12 @@ export async function userDataCounts(db: D1Database, id: number): Promise<UserDa
 }
 
 /**
- * ユーザーに紐づく資産（画像・発行済み PDF・ログイン失敗カウンタ）を KV から消す。
+ * ユーザーに紐づく資産（画像・発行済み PDF）を KV から消す。
  * 失敗したキーを返す（残骸を黙って見逃さない）。
  */
-export async function deleteUserAssets(
-  kv: KVAssetsLike,
-  ownerId: number,
-  extraKeys: string[] = [],
-): Promise<string[]> {
+export async function deleteUserAssets(kv: KVAssetsLike, ownerId: number): Promise<string[]> {
   const failed: string[] = [];
-  const keys: string[] = [...extraKeys];
+  const keys: string[] = [];
   for (const prefix of [`image/${ownerId}/`, `issued/${ownerId}/`]) {
     let cursor: string | undefined;
     do {
@@ -218,12 +214,15 @@ export async function deleteUserAssets(
 /**
  * ユーザーを完全削除する（issue #9）。
  *
- * 方針: ユーザー行・請求書・明細・顧客・品目・設定・KV の画像と発行 PDF を消す。
- * 監査ログは残す（誰がいつ何を消したかの記録なので、削除対象にしない）。
+ * 方針: ユーザー行・請求書・明細・顧客・品目・設定・ログイン失敗カウンタ・KV の画像と
+ * 発行 PDF を消す。監査ログは残す（誰がいつ何を消したかの記録なので、削除対象にしない）。
  * 残り1人のときは削除しない（最後の管理者を消さないための最終防衛。呼び出し側でも判定する）。
  *
- * KV を先に消してから D1 を消す。KV が一部失敗しても D1 は消し切り、失敗キーを返す
- * （キーは owner id の接頭辞で決まるので、あとから同じ操作で掃除できる）。
+ * 順序: 先に D1 を batch で消し切り、そのあと KV を消す（issue #48）。
+ * KV を先に消すと、D1 の削除が失敗したときに「画像と PDF だけ無いアカウント」が残る。
+ * 逆順なら D1 が失敗しても何も失われない。KV の削除が失敗した場合は、D1 は既に消えて
+ * いるので、失敗キーを返して孤児を応答と監査ログで分かるようにする（キーは owner id の
+ * 接頭辞で決まるので、あとから同じ操作で掃除できる）。
  */
 export async function purgeUser(
   db: D1Database,
@@ -233,7 +232,6 @@ export async function purgeUser(
 ): Promise<(UserDataCounts & { assetsFailed: string[] }) | null> {
   if ((await userCount(db)) <= 1) return null;
   const counts = await userDataCounts(db, id);
-  const assetsFailed = await deleteUserAssets(kv, id, [`login-fail:${normalizeEmail(email)}`]);
   await db.batch([
     db
       .prepare('DELETE FROM invoice_lines WHERE invoice_id IN (SELECT id FROM invoices WHERE owner_id = ?)')
@@ -243,7 +241,10 @@ export async function purgeUser(
     db.prepare('DELETE FROM items WHERE owner_id = ?').bind(id),
     db.prepare('DELETE FROM user_settings WHERE user_id = ?').bind(id),
     db.prepare('DELETE FROM users WHERE id = ?').bind(id),
+    db.prepare('DELETE FROM login_failures WHERE email = ?').bind(normalizeEmail(email)),
+    db.prepare('DELETE FROM audit_lease WHERE owner_id = ?').bind(id),
   ]);
+  const assetsFailed = await deleteUserAssets(kv, id);
   return { ...counts, assetsFailed };
 }
 
@@ -312,25 +313,46 @@ export async function updatePassword(
   await db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').bind(stored, userId).run();
 }
 
-// ---- ログイン失敗の回数制限（KV、15分で失効） ----
+// ---- ログイン失敗の回数制限（D1、15分で失効） ----
 
-interface KVNamespaceLike {
-  get(key: string): Promise<string | null>;
-  put(key: string, value: string, options?: { expirationTtl?: number }): Promise<void>;
-  delete(key: string): Promise<void>;
+/** この回数に達したら、期限が切れるまでログインを断る。 */
+export const MAX_LOGIN_FAILURES = 8;
+/** 失敗を数える窓。最後の失敗から15分。 */
+const FAILURE_WINDOW_MS = 15 * 60 * 1000;
+
+/**
+ * 期限切れの行は数えない（次の失敗時に 1 へ戻る）。
+ * 判定は `expires_at > now` を SQL 側で行うので、期限切れの掃除は不要。
+ */
+export async function tooManyAttempts(db: D1Database, email: string): Promise<boolean> {
+  const row = await db
+    .prepare('SELECT count FROM login_failures WHERE email = ? AND expires_at > ?')
+    .bind(normalizeEmail(email), Date.now())
+    .first<{ count: number }>();
+  return (row?.count ?? 0) >= MAX_LOGIN_FAILURES;
 }
 
-export async function tooManyAttempts(kv: KVNamespaceLike, email: string): Promise<boolean> {
-  const raw = await kv.get(`login-fail:${normalizeEmail(email)}`);
-  return Number(raw ?? 0) >= 8;
+/**
+ * 失敗を1つ数える。
+ *
+ * 「読んで足して書く」を分けると同時試行で取りこぼすので、1文の upsert で加算する。
+ * 期限切れの行は count を 1 に戻し、窓を引き直す。
+ */
+export async function recordFailure(db: D1Database, email: string): Promise<void> {
+  const now = Date.now();
+  const expiresAt = now + FAILURE_WINDOW_MS;
+  await db
+    .prepare(
+      `INSERT INTO login_failures (email, count, expires_at) VALUES (?, 1, ?)
+       ON CONFLICT(email) DO UPDATE SET
+         count = CASE WHEN login_failures.expires_at < ? THEN 1 ELSE login_failures.count + 1 END,
+         expires_at = ?`,
+    )
+    .bind(normalizeEmail(email), expiresAt, now, expiresAt)
+    .run();
 }
 
-export async function recordFailure(kv: KVNamespaceLike, email: string): Promise<void> {
-  const key = `login-fail:${normalizeEmail(email)}`;
-  const current = Number((await kv.get(key)) ?? 0);
-  await kv.put(key, String(current + 1), { expirationTtl: 900 });
-}
-
-export async function clearFailures(kv: KVNamespaceLike, email: string): Promise<void> {
-  await kv.delete(`login-fail:${normalizeEmail(email)}`);
+/** ログインに成功したら失敗の記録を消す。 */
+export async function clearFailures(db: D1Database, email: string): Promise<void> {
+  await db.prepare('DELETE FROM login_failures WHERE email = ?').bind(normalizeEmail(email)).run();
 }

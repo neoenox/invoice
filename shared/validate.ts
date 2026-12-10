@@ -143,8 +143,16 @@ export function normalizeItemPatch(raw: unknown): Record<string, string | number
   return patch;
 }
 
+/**
+ * 明細の正規化。行数が上限を超えていたら拒否する（issue #46）。
+ * 以前は `slice` で超過分を捨てていたので、300行を超える保存が 200 で通り、
+ * 残りが黙って消えていた（ユーザーには保存できたように見える）。
+ */
 export function normalizeLines(raw: unknown): InvoiceLine[] {
-  const lines = Array.isArray(raw) ? raw.slice(0, MAX_LINES) : [];
+  if (Array.isArray(raw) && raw.length > MAX_LINES) {
+    throw new HttpError(400, `明細は${MAX_LINES}行までです`);
+  }
+  const lines = Array.isArray(raw) ? raw : [];
   return lines.map((entry) => {
     const line = (entry ?? {}) as Record<string, unknown>;
     const taxRate = int(line.tax_rate, 10);

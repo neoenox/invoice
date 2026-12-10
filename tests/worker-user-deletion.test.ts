@@ -188,12 +188,17 @@ beforeEach(() => {
     "INSERT INTO audit_log (owner_id, entity, entity_id, action, at) VALUES (?, 'user', ?, 'approve', ?)",
   ).run(2, 2, '2026-01-02T00:00:00.000Z');
 
-  // KV: 対象と残す人の画像・発行 PDF、ログイン失敗カウンタ。
+  // KV: 対象と残す人の画像・発行 PDF。ログイン失敗カウンタは D1（login_failures）に移った。
   kv.store.set('image/2/logo.png', 'target-logo');
   kv.store.set('issued/2/1/hash-target.pdf', 'target-pdf');
-  kv.store.set('login-fail:target@example.com', '3');
   kv.store.set('image/3/logo.png', 'other-logo');
   kv.store.set('issued/3/2/hash-other.pdf', 'other-pdf');
+
+  db.prepare('INSERT INTO login_failures (email, count, expires_at) VALUES (?, ?, ?)').run(
+    'target@example.com',
+    3,
+    Date.now() + 900_000,
+  );
 });
 
 afterEach(() => {
@@ -250,6 +255,9 @@ describe('ユーザー削除', () => {
     expect(db.prepare('SELECT COUNT(*) AS n FROM invoices WHERE owner_id = 3').get()).toEqual({ n: 1 });
     expect(db.prepare('SELECT COUNT(*) AS n FROM user_settings WHERE user_id = 3').get()).toEqual({ n: 1 });
 
+    // ログイン失敗カウンタ（D1）も消える。
+    expect(db.prepare('SELECT COUNT(*) AS n FROM login_failures').get()).toEqual({ n: 0 });
+
     // KV も対象ユーザーのぶんだけ消える。
     expect([...kv.store.keys()]).toEqual(['image/3/logo.png', 'issued/3/2/hash-other.pdf']);
 
@@ -273,7 +281,7 @@ describe('ユーザー削除', () => {
     const response = await deleteUser(fakeEnv(), 99, await cookieFor(1));
     expect(response.status).toBe(404);
     expect(db.prepare('SELECT COUNT(*) AS n FROM users').get()).toEqual({ n: 3 });
-    expect(kv.store.size).toBe(5);
+    expect(kv.store.size).toBe(4);
   });
 
   it('自分自身は削除できない', async () => {
@@ -302,5 +310,53 @@ describe('ユーザー削除', () => {
     const result = await purgeUser(d1(db), kv, 2, 'target@example.com');
     expect(result?.assetsFailed).toEqual(['image/2/logo.png']);
     expect(db.prepare('SELECT COUNT(*) AS n FROM users WHERE id = 2').get()).toEqual({ n: 0 });
+  });
+
+  it('D1 の削除が失敗したら KV は触らない（issue #48）', async () => {
+    const failing = {
+      ...d1(db),
+      batch: async () => {
+        throw new Error('D1 down');
+      },
+    } as unknown as D1Database;
+    const before = [...kv.store.keys()].sort();
+
+    await expect(purgeUser(failing, kv, 2, 'target@example.com')).rejects.toThrow('D1 down');
+
+    // KV を先に消していたら、D1 の失敗でログインできないアカウントだけが残る。
+    expect([...kv.store.keys()].sort()).toEqual(before);
+    expect(db.prepare('SELECT COUNT(*) AS n FROM users WHERE id = 2').get()).toEqual({ n: 1 });
+    expect(db.prepare('SELECT COUNT(*) AS n FROM invoices WHERE owner_id = 2').get()).toEqual({ n: 1 });
+    expect(db.prepare('SELECT COUNT(*) AS n FROM login_failures').get()).toEqual({ n: 1 });
+  });
+
+  it('KV の削除が失敗しても、応答で失敗キーが分かる（issue #48）', async () => {
+    kv.delete = async (key: string) => {
+      if (key.startsWith('image/2/')) throw new Error('KV down');
+      kv.store.delete(key);
+    };
+
+    const response = await deleteUser(fakeEnv(), 2, await cookieFor(1));
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as { users: { id: number }[]; purge: { assetsFailed: string[] } };
+    expect(body.users.map((user) => user.id)).toEqual([1, 3]);
+    expect(body.purge.assetsFailed).toEqual(['image/2/logo.png']);
+
+    // ユーザーは消えており、残ったのは消せなかったキーだけ。
+    expect(db.prepare('SELECT COUNT(*) AS n FROM users WHERE id = 2').get()).toEqual({ n: 0 });
+    expect([...kv.store.keys()].sort()).toEqual(['image/2/logo.png', 'image/3/logo.png', 'issued/3/2/hash-other.pdf']);
+  });
+
+  it('二重に実行しても壊れない（件数は 0 になり、失敗キーも出ない）', async () => {
+    const first = await purgeUser(d1(db), kv, 2, 'target@example.com');
+    expect(first?.assetsFailed).toEqual([]);
+
+    const second = await purgeUser(d1(db), kv, 2, 'target@example.com');
+    expect(second).toMatchObject({ invoices: 0, invoiceLines: 0, customers: 0, items: 0, assetsFailed: [] });
+
+    // 残す人のデータは無傷で、対象のデータも残っていない。
+    expect(db.prepare('SELECT id FROM users ORDER BY id').all()).toEqual([{ id: 1 }, { id: 3 }]);
+    expect(db.prepare('SELECT COUNT(*) AS n FROM invoices WHERE owner_id = 3').get()).toEqual({ n: 1 });
+    expect([...kv.store.keys()].sort()).toEqual(['image/3/logo.png', 'issued/3/2/hash-other.pdf']);
   });
 });

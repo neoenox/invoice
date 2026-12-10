@@ -62,16 +62,51 @@ function isFormPost(c: Context<{ Bindings: Env }>): boolean {
 
 /** JSON でも通常のフォーム送信でも受け取れる。 */
 async function readBody(c: Context<{ Bindings: Env }>): Promise<Record<string, unknown>> {
-  if (isFormPost(c)) {
-    const form = await c.req.parseBody();
-    return form as Record<string, unknown>;
-  }
+  if (isFormPost(c)) return Object.fromEntries(new URLSearchParams(await readLimitedText(c)));
   return readJson(c);
 }
 
+/**
+ * 本文をサイズ上限付きで読む（issue #47）。
+ *
+ * `await c.req.text()` は全文をメモリに載せてから長さを見るので、巨大な本文を投げられると
+ * パースとメモリ確保で CPU/メモリを消費する。`content-length` が分かるなら読まずに断り、
+ * 分からない（chunked など）場合はストリームを読みながら累計で判定し、超えたら打ち切る。
+ */
+async function readLimitedText(c: Context<{ Bindings: Env }>): Promise<string> {
+  const declared = Number(c.req.header('content-length') ?? '');
+  if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) {
+    throw new HttpError(413, 'リクエストが大きすぎます');
+  }
+
+  const body = c.req.raw.body;
+  if (!body) return '';
+
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.length;
+    if (total > MAX_BODY_BYTES) {
+      await reader.cancel();
+      throw new HttpError(413, 'リクエストが大きすぎます');
+    }
+    chunks.push(value);
+  }
+
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return new TextDecoder().decode(bytes);
+}
+
 async function readJson(c: Context<{ Bindings: Env }>): Promise<Record<string, unknown>> {
-  const text = await c.req.text();
-  if (text.length > MAX_BODY_BYTES) throw new HttpError(413, 'リクエストが大きすぎます');
+  const text = await readLimitedText(c);
   if (!text.trim()) return {};
   try {
     const parsed: unknown = JSON.parse(text);
@@ -220,16 +255,16 @@ app.post('/api/auth/login', async (c) => {
   const password = str(body.password, 200).normalize('NFKC');
   if (!email || !password) return fail(400, 'メールアドレスとパスワードを入力してください');
 
-  if (await tooManyAttempts(c.env.ASSETS_KV, email)) {
+  if (await tooManyAttempts(c.env.DB, email)) {
     return fail(429, '失敗が続いています。15分ほど待ってからお試しください。');
   }
   const user = await findUser(c.env.DB, email);
   const valid = user ? await verifyPassword(c.env.PASSWORD_PEPPER, user.password_hash, password) : false;
   if (!user || !valid) {
-    await recordFailure(c.env.ASSETS_KV, email);
+    await recordFailure(c.env.DB, email);
     return fail(401, 'メールアドレスまたはパスワードが違います');
   }
-  await clearFailures(c.env.ASSETS_KV, email);
+  await clearFailures(c.env.DB, email);
   c.header('Set-Cookie', await sessionCookie(c, user.id));
   if (formPost) return c.redirect('/', 303);
   return c.json({ ok: true, email: user.email });
