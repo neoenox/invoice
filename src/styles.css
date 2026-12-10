@@ -656,6 +656,15 @@ select.input {
   color: var(--ink);
 }
 
+/* 「← 一覧」はボタン（未保存の確認をしてから hash を変える）。既定の見た目を打ち消す。 */
+button.back {
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  cursor: pointer;
+}
+
 .editor-title {
   font-weight: 650;
   font-size: 14px;

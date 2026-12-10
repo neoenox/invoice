@@ -180,6 +180,27 @@ export const api = {
     };
   },
 
+  /** 請求書1件の「Excel」。一覧の Excel と違って帳票1枚分の表を返す。 */
+  downloadInvoiceXlsx: async (id: number): Promise<{ blob: Blob; filename: string }> => {
+    const response = await fetch(`/api/invoices/${id}/xlsx`);
+    if (!response.ok) {
+      let message = `${response.status} ${response.statusText}`;
+      try {
+        const body = (await response.json()) as { error?: string };
+        if (body?.error) message = body.error;
+      } catch {
+        /* そのまま */
+      }
+      throw new Error(message);
+    }
+    const disposition = response.headers.get('Content-Disposition') ?? '';
+    const encoded = /filename\*=UTF-8''([^;]+)/i.exec(disposition);
+    return {
+      blob: await response.blob(),
+      filename: encoded?.[1] ? decodeURIComponent(encoded[1]) : 'invoice.xlsx',
+    };
+  },
+
   downloadPdf: async (id: number): Promise<{ blob: Blob; filename: string }> => {
     const response = await fetch(`/api/invoices/${id}/pdf`, { method: 'POST' });
     if (!response.ok) {

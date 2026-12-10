@@ -182,3 +182,61 @@ describe('GET /api/invoices/export.xlsx', () => {
     expect(await response.text()).toContain('株式会社テスト');
   });
 });
+
+/**
+ * 請求書1件の「Excel」（`GET /api/invoices/:id/xlsx`）。
+ *
+ * 一覧の `.xlsx` と同じく無圧縮なので、応答バイト列にシート XML がそのまま現れる。
+ */
+describe('GET /api/invoices/:id/xlsx', () => {
+  it('発行元・振込先つきのシートを返し、宛先と明細・小計・合計が入る', async () => {
+    const saved = await call('PUT', '/api/settings', {
+      company_name: '自社株式会社',
+      bank_info: 'みずほ銀行 本店 普通 1234567',
+    });
+    expect(saved.status).toBe(200);
+    const invoice = await saveInvoice('株式会社テスト');
+
+    const response = await call('GET', `/api/invoices/${invoice.id}/xlsx`);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Content-Type')).toBe(XLSX_TYPE);
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+
+    const disposition = decodeURIComponent(response.headers.get('Content-Disposition') ?? '');
+    expect(disposition).toContain(`filename="invoice-${invoice.number}.xlsx"`);
+    expect(disposition).toContain(`filename*=UTF-8''請求書_${invoice.number}_株式会社テスト.xlsx`);
+
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    expect([...bytes.subarray(0, 4)]).toEqual([0x50, 0x4b, 0x03, 0x04]);
+    const sheet = new TextDecoder().decode(bytes);
+
+    expect(sheet).toContain('name="請求書"');
+    expect(sheet).toContain('<c r="B2" t="inlineStr"><is><t xml:space="preserve">');
+    expect(sheet).toContain(`<t xml:space="preserve">${invoice.number}</t>`);
+    expect(sheet).toContain('<t xml:space="preserve">株式会社テスト 御中</t>');
+    expect(sheet).toContain('<t xml:space="preserve">自社株式会社</t>');
+    // 9行目が明細（8行目が見出し、10行目が空行、11行目から小計）。
+    expect(sheet).toContain('<c r="A9"><v>1</v></c>');
+    expect(sheet).toContain('<t xml:space="preserve">作業</t>');
+    expect(sheet).toContain('<c r="C9"><v>2.5</v></c>');
+    expect(sheet).toContain('<c r="F9"><v>25000</v></c>');
+    // 小計 25000 / 消費税（10%）2500 / 合計 27500。
+    expect(sheet).toContain('<c r="H11"><v>25000</v></c>');
+    expect(sheet).toContain('<t xml:space="preserve">消費税（10%）</t>');
+    expect(sheet).toContain('<c r="H13"><v>27500</v></c>');
+    expect(sheet).toContain('<t xml:space="preserve">みずほ銀行 本店 普通 1234567</t>');
+    // 列幅を指定しているので cols が入る。
+    expect(sheet).toContain('<col min="2" max="2" width="34" customWidth="1"/>');
+  });
+
+  it('存在しない請求書は 404', async () => {
+    const response = await call('GET', '/api/invoices/999999/xlsx');
+    expect(response.status).toBe(404);
+    expect(((await response.json()) as { error: string }).error).toBe('請求書が見つかりません');
+  });
+
+  it('未ログインは 401', async () => {
+    const response = await app.request('https://invoice.example.com/api/invoices/1/xlsx', {}, testEnv());
+    expect(response.status).toBe(401);
+  });
+});

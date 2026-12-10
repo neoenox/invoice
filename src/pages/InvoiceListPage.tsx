@@ -63,6 +63,16 @@ export function InvoiceListPage({ go }: { go: (hash: string) => void }) {
     }
   };
 
+  /** 請求書1件を Excel で落とす。状態は変えない（PDF と違って発行も保存もしない）。 */
+  const downloadExcel = async (row: InvoiceSummary) => {
+    try {
+      const { blob, filename } = await api.downloadInvoiceXlsx(row.id);
+      downloadBlob(blob, filename);
+    } catch (cause) {
+      setError((cause as Error).message);
+    }
+  };
+
   const exportXlsx = async () => {
     setError('');
     setExporting(true);
@@ -188,6 +198,14 @@ export function InvoiceListPage({ go }: { go: (hash: string) => void }) {
               <td className="actions">
                 <button type="button" className="btn btn-small" onClick={() => download(row)}>
                   PDF
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-small"
+                  title="請求書を Excel でダウンロード"
+                  onClick={() => void downloadExcel(row)}
+                >
+                  Excel
                 </button>
                 <button type="button" className="btn btn-small" onClick={() => duplicate(row.id)}>
                   複製
