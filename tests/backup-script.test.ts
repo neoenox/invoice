@@ -1,7 +1,7 @@
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { buildManifest, formatStamp, isInside, isStale, kvKeyToPath, newestStamp, parseStamp, selectExpired } from '../scripts/backup-lib.mjs';
+import { buildManifest, diffKeys, formatStamp, isInside, isStale, kvKeyToPath, newestStamp, parseStamp, referencedKeys, selectExpired } from '../scripts/backup-lib.mjs';
 
 describe('バックアップの純粋ロジック（issue #25）', () => {
   it('日時のスタンプを往復できる', () => {
@@ -66,5 +66,52 @@ describe('バックアップの純粋ロジック（issue #25）', () => {
       d1: { file: 'invoice.sql', bytes: 10, sha256: 'a' },
       kv: { count: 1, files: [{ key: 'image/1/logo.png', file: 'logo.png', bytes: 3, sha256: 'b' }] },
     });
+  });
+});
+
+describe('参照切れの検査（issue #43）', () => {
+  it('参照キーから空文字と null を除き、重複を消す', () => {
+    const rows = [
+      { key: 'issued/1/a.pdf' },
+      { key: '' },
+      { key: null },
+      { key: 'issued/1/a.pdf' },
+      { key: 'image/1/logo.png' },
+      {},
+    ];
+    expect(referencedKeys(rows)).toEqual(['issued/1/a.pdf', 'image/1/logo.png']);
+    expect(referencedKeys([])).toEqual([]);
+    expect(referencedKeys([{ key: '' }, { key: null }])).toEqual([]);
+  });
+
+  it('参照と取得済みの差を missing / extra に分け、両方をソートする', () => {
+    const referenced = ['issued/1/b.pdf', 'image/1/logo.png', 'issued/1/a.pdf'];
+    const downloaded = ['image/1/hanko.png', 'issued/1/a.pdf', 'image/1/logo.png'];
+    expect(diffKeys(referenced, downloaded)).toEqual({
+      missing: ['issued/1/b.pdf'],
+      extra: ['image/1/hanko.png'],
+    });
+    expect(diffKeys([], ['b', 'a'])).toEqual({ missing: [], extra: ['a', 'b'] });
+    expect(diffKeys(['b', 'a'], [])).toEqual({ missing: ['a', 'b'], extra: [] });
+    expect(diffKeys(['a'], ['a'])).toEqual({ missing: [], extra: [] });
+  });
+
+  it('manifest に参照切れの記録を含める（省略時は空）', () => {
+    const d1 = { file: '/x/invoice.sql', bytes: 10, sha256: 'a' };
+    const manifest = buildManifest({
+      stamp: '20261209-050403',
+      createdAt: '2026-12-09T05:04:03.000Z',
+      d1,
+      kv: [],
+      consistency: { referenced: ['issued/1/a.pdf'], missing: ['issued/1/a.pdf'], extra: ['image/1/old.png'] },
+    });
+    expect(manifest.consistency).toEqual({
+      referenced: ['issued/1/a.pdf'],
+      missing: ['issued/1/a.pdf'],
+      extra: ['image/1/old.png'],
+    });
+    expect(
+      buildManifest({ stamp: '20261209-050403', createdAt: '2026-12-09T05:04:03.000Z', d1, kv: [] }).consistency,
+    ).toEqual({ referenced: [], missing: [], extra: [] });
   });
 });

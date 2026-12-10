@@ -259,10 +259,39 @@ node scripts/smoke.mjs        # デプロイ後のスモーク（読み取りの
 ```
 
 - Worker のテストは `app.request()` を直接叩き、`node:sqlite` に全マイグレーションを適用した D1 アダプタを使う（`tests/worker-*.test.ts`）。認証・承認待ち・セッション失効・テナント分離・採番の競合・Access の email 突合はここで回帰を見ている。
-- CI（`.github/workflows/deploy.yml`）は `npm ci` で lock どおりにインストールし、型・テスト・ビルドを確認する。lock には Linux 用の optional 依存も含めてあるので、プラットフォームを混ぜても再現する。`npm audit` はレポートのみ（失敗にはしない）。
+- CI（`.github/workflows/deploy.yml`）は `npm ci` で lock どおりにインストールし、型・テスト・ビルドを確認する。lock には Linux 用の optional 依存も含めてあるので、プラットフォームを混ぜても再現する。`npm audit` の High/Critical は失敗にする（例外は下記）。
 - `pdf` ジョブが Chrome と Noto CJK フォントを入れて PDF E2E を実行する。PR でも main でも必須。
 - `ui` ジョブが実ブラウザで画面を確認する（発行済みの読み取り専用、数量エラーの表示と PDF ボタンの無効化、プレビューの sandbox）。PR でも main でも必須。
 - main へのデプロイ後、`scripts/smoke.mjs` が走る。`SMOKE_EMAIL` / `SMOKE_PASSWORD`（スモーク専用ユーザー）を Secrets に入れておくと、ログイン→請求書作成→PDF→削除まで確認する。無ければ読み取り（status・未認証 401・フォント CSS）だけ。
+
+### 依存の監査（High/Critical で止める）
+
+`npm audit --json` の結果を `scripts/audit-gate.mjs` が読み、`high` / `critical` が残っていれば CI を落とす。レジストリ障害で `npm audit` 自体が失敗したときは、JSON の `metadata` が無いので同じく落ちる（「脆弱性なし」と取り違えない）。
+
+```bash
+npm audit --json > audit.json || true
+node scripts/audit-gate.mjs audit.json                       # 例外は security/audit-allowlist.json
+node scripts/audit-gate.mjs audit.json path/to/allowlist.json # 別の allowlist を使う
+```
+
+例外は `security/audit-allowlist.json` にだけ、**理由と期限つき**で書く（中身は既定で `[]`）。
+
+```json
+[
+  {
+    "package": "left-pad",
+    "id": "https://github.com/advisories/GHSA-xxxx-yyyy",
+    "expires": "2027-01-31",
+    "reason": "上流の修正待ち。影響はプレビュー経路のみで、入力は自前の値だけ"
+  }
+]
+```
+
+- `package`: `npm audit` の `vulnerabilities` のキー（パッケージ名）。
+- `id`: 任意。`npm audit` の `via` に入っている値（勧告の `source`・`url`・`title`・依存名）のどれかと**完全一致**すれば許可する（上の例は `url` に合わせている）。省略すると同じパッケージの High/Critical をすべて許可するので、勧告が特定できるなら書く。
+- `expires`: 必須。`YYYY-MM-DD`（UTC の 0 時）。その日時以降は許可されないので、**期限が切れると CI が落ちる**。延ばすときは理由とあわせて更新する。
+- `reason`: 必須ではないが、なぜ許容するかを必ず書く（レビューで見る）。
+- 依存を更新して脆弱性が消えたら、その項目を削除する（残っていても害は無いが、期限切れで CI が落ちるため）。
 
 ## データ移行（ローカルの invoice.db から）
 
@@ -310,7 +339,9 @@ npm run backup -- --out D:/backups/invoice --local
 ```
 
 - 出力: `invoice.sql`（D1 ダンプ）、`kv/…`（KV のキーごとのファイル）、`manifest.json`（件数と SHA-256）
+- `manifest.json` の `consistency` には、D1 が参照する KV のキー（`referenced`）と、KV に取れなかったキー（`missing`）・DB から参照されていないキー（`extra`）を残す
 - リポジトリの中で `--out` を指定すると拒否する（データをコミットしないため）
+- `--local` は `wrangler dev` のローカル D1/KV を使う。スキーマが古いと参照キーの問い合わせで失敗するので、先に `npm run db:local` を流しておく
 - 認証は `npx wrangler login` か、`CLOUDFLARE_API_TOKEN` / `CLOUDFLARE_ACCOUNT_ID`
 - `--keep`（既定14）を超えた古い世代は、成功後に削除する
 
@@ -331,6 +362,13 @@ node E:\invoice\scripts\backup.mjs --out D:\backups\invoice --keep 14
 - 鮮度だけを確認する: `node scripts/backup.mjs --out D:\backups\invoice --check --max-age-hours 36`（古い・欠けていれば exit 1）
 - タスクスケジューラの「前回の実行結果」が 0 以外なら失敗。`--check` を2本目のタスクで回すと、止まったことに気づける
 - `BACKUP_NOTIFY=always` を付けると成功時も通知する（既定は失敗時のみ）
+
+### 参照切れの検知（D1 が指す KV のオブジェクトが無い）
+
+- バックアップは D1 を先に取り、そのあと KV を列挙して取る。その間に発行や設定変更があると、DB と KV が一瞬ずれる。そこで KV を取ったあとに D1 へ「参照しているキー」を問い合わせ（`issued_pdf_key`、`image/<user_id>/<logo_file|hanko_file>`）、KV に無いものがあれば失敗として扱う。
+- 失敗しても `manifest.json` は書く（`consistency.missing` にキーが残る）。世代の削除（`--keep`）は成功したときだけ行うので、直前のバックアップは残る。
+- **まずもう一度実行する**。バックアップ中の更新による一時的なずれなら、2 回目は通る。
+- 再実行しても同じキーが欠けるなら、**KV のオブジェクトが消えている**（DB 側に参照だけが残っている）。消えたロゴ・印影は `kv/` から戻すか `user_settings` の該当列を空にする。発行済み PDF は再発行で作り直せないため、D1 Time Travel で戻せるかも確認する。
 
 ### 復旧手順（四半期に1回は訓練する）
 
