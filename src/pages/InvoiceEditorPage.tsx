@@ -695,12 +695,13 @@ export function InvoiceEditorPage({ id }: { id: number }) {
                         </button>
                         <button
                           type="button"
-                          className="icon-btn"
-                          title="複製"
+                          className="icon-btn icon-btn-label"
+                          title="この行を複製"
                           aria-label={`${index + 1}行目を複製`}
                           onClick={() => duplicateLine(index)}
                         >
-                          ⧉
+                          <span aria-hidden="true">⧉</span>
+                          複製
                         </button>
                         <button
                           type="button"
