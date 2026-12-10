@@ -4,6 +4,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
 } from 'react';
 import { formatDateJa, formatMoney, lineAmount, parseQuantity } from '../../shared/calc';
@@ -16,6 +17,12 @@ import { draftTotals, emptyLine, invalidQuantityLines, toDraft, toPayload, type 
 
 const HONORIFICS = ['御中', '様'];
 const TAX_RATES = [10, 8, 0];
+/** 入力/プレビューの並び順（←→ と Home / End の移動先に使う）。 */
+const PANES = ['form', 'preview'] as const;
+type Pane = (typeof PANES)[number];
+/** ダイアログ内で Tab 移動の対象になる要素（無効化されたものは除く）。 */
+const FOCUSABLE =
+  'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 /** 数量が読めない行をユーザーに伝える（index は 0 始まり）。 */
 function quantityErrorMessage(index: number): string {
@@ -51,8 +58,11 @@ export function InvoiceEditorPage({ id }: { id: number }) {
   const [confirming, setConfirming] = useState(false);
   const pdfButtonRef = useRef<HTMLButtonElement>(null);
   const cancelButtonRef = useRef<HTMLButtonElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const formTabRef = useRef<HTMLButtonElement>(null);
+  const previewTabRef = useRef<HTMLButtonElement>(null);
   /** スマホ幅で「入力」と「プレビュー」を切り替える（PCでは常に両方表示）。 */
-  const [pane, setPane] = useState<'form' | 'preview'>('form');
+  const [pane, setPane] = useState<Pane>('form');
   const skipSave = useRef(true);
   const draftRef = useRef<Draft | null>(null);
   draftRef.current = draft;
@@ -159,6 +169,21 @@ export function InvoiceEditorPage({ id }: { id: number }) {
       if (event.key === 'Escape') {
         event.preventDefault();
         setConfirming(false);
+        return;
+      }
+      if (event.key !== 'Tab') return;
+      const dialog = dialogRef.current;
+      if (!dialog) return;
+      const focusable = Array.from(dialog.querySelectorAll<HTMLElement>(FOCUSABLE));
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (!first || !last) return;
+      const active = document.activeElement;
+      const outside = !active || !dialog.contains(active);
+      // 端（とダイアログの外）では折り返す。背後の画面にフォーカスを逃がさない。
+      if (event.shiftKey ? active === first || outside : active === last || outside) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
       }
     };
     document.addEventListener('keydown', onKeyDown);
@@ -169,6 +194,25 @@ export function InvoiceEditorPage({ id }: { id: number }) {
   }, [confirming]);
 
   const totals = useMemo(() => (draft ? draftTotals(draft) : null), [draft]);
+
+  /** タブの選択とフォーカスを同時に移す（roving tabindex）。 */
+  const focusPane = (next: Pane) => {
+    setPane(next);
+    (next === 'form' ? formTabRef : previewTabRef).current?.focus();
+  };
+
+  /** タブは ←→ と Home / End でも切り替えられるようにする。 */
+  const onTabKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    const index = PANES.indexOf(pane);
+    let next: Pane | null = null;
+    if (event.key === 'ArrowLeft') next = PANES[(index - 1 + PANES.length) % PANES.length]!;
+    else if (event.key === 'ArrowRight') next = PANES[(index + 1) % PANES.length]!;
+    else if (event.key === 'Home') next = PANES[0]!;
+    else if (event.key === 'End') next = PANES[PANES.length - 1]!;
+    if (!next) return;
+    event.preventDefault();
+    focusPane(next);
+  };
 
   if (!draft) {
     return (
@@ -306,20 +350,28 @@ export function InvoiceEditorPage({ id }: { id: number }) {
           {draft.status === 'issued' ? '発行済み' : '下書き'}
         </span>
         {!isIssued && <SaveState state={saveState} savedAt={savedAt} unsaved={unsaved} />}
-        <div className="pane-switch" role="tablist" aria-label="表示の切替">
+        <div className="pane-switch" role="tablist" aria-label="表示の切替" onKeyDown={onTabKeyDown}>
           <button
+            ref={formTabRef}
             type="button"
             role="tab"
+            id="tab-form"
+            aria-controls="panel-form"
             aria-selected={pane === 'form'}
+            tabIndex={pane === 'form' ? 0 : -1}
             className={pane === 'form' ? 'on' : ''}
             onClick={() => setPane('form')}
           >
             入力
           </button>
           <button
+            ref={previewTabRef}
             type="button"
             role="tab"
+            id="tab-preview"
+            aria-controls="panel-preview"
             aria-selected={pane === 'preview'}
+            tabIndex={pane === 'preview' ? 0 : -1}
             className={pane === 'preview' ? 'on' : ''}
             onClick={() => setPane('preview')}
           >
@@ -342,7 +394,7 @@ export function InvoiceEditorPage({ id }: { id: number }) {
         <div className="lock-banner">発行済みのため変更できません。訂正する場合は一覧から複製してください。</div>
       )}
       {error && (
-        <div className="error-banner">
+        <div className="error-banner" role="alert">
           <span>{error}</span>
           {saveState === 'error' && !invalidQuantity.length && (
             <button
@@ -360,7 +412,13 @@ export function InvoiceEditorPage({ id }: { id: number }) {
       )}
 
       <div className={`editor-body pane-${pane}`}>
-        <fieldset className="editor-form" disabled={isIssued}>
+        <fieldset
+          className="editor-form"
+          id="panel-form"
+          role="tabpanel"
+          aria-labelledby="tab-form"
+          disabled={isIssued}
+        >
           <section className="section">
             <div className="section-head">
               <h2>宛先</h2>
@@ -574,16 +632,40 @@ export function InvoiceEditorPage({ id }: { id: number }) {
                         )}
                       </td>
                       <td className="c-ops" data-label="操作">
-                        <button type="button" className="icon-btn" title="上へ" onClick={() => moveLine(index, -1)}>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          title="上へ"
+                          aria-label={`${index + 1}行目を上へ移動`}
+                          onClick={() => moveLine(index, -1)}
+                        >
                           ↑
                         </button>
-                        <button type="button" className="icon-btn" title="下へ" onClick={() => moveLine(index, 1)}>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          title="下へ"
+                          aria-label={`${index + 1}行目を下へ移動`}
+                          onClick={() => moveLine(index, 1)}
+                        >
                           ↓
                         </button>
-                        <button type="button" className="icon-btn" title="複製" onClick={() => duplicateLine(index)}>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          title="複製"
+                          aria-label={`${index + 1}行目を複製`}
+                          onClick={() => duplicateLine(index)}
+                        >
                           ⧉
                         </button>
-                        <button type="button" className="icon-btn danger" title="削除" onClick={() => removeLine(index)}>
+                        <button
+                          type="button"
+                          className="icon-btn danger"
+                          title="削除"
+                          aria-label={`${index + 1}行目を削除`}
+                          onClick={() => removeLine(index)}
+                        >
                           ×
                         </button>
                       </td>
@@ -633,14 +715,20 @@ export function InvoiceEditorPage({ id }: { id: number }) {
           </section>
         </fieldset>
 
-        <div className="editor-preview">
+        <div className="editor-preview" id="panel-preview" role="tabpanel" aria-labelledby="tab-preview">
           <PreviewPane html={html} />
         </div>
       </div>
 
       {confirming && totals && (
         <div className="dialog-backdrop">
-          <div className="publish-dialog" role="dialog" aria-modal="true" aria-labelledby="publish-title">
+          <div
+            ref={dialogRef}
+            className="publish-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="publish-title"
+          >
             <h2 id="publish-title">この内容で発行しますか？</h2>
             <dl className="publish-summary">
               <div>
