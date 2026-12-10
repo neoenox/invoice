@@ -56,6 +56,22 @@ export function selectExpired(names, keep) {
   return stamps.slice(Math.max(0, keep)).map((entry) => entry.name);
 }
 
+/** 最新のバックアップ名（日時が読めるものだけ）。無ければ null。 */
+export function newestStamp(names) {
+  return (
+    names
+      .map((name) => ({ name, date: parseStamp(name) }))
+      .filter((entry) => entry.date !== null)
+      .sort((a, b) => b.date.getTime() - a.date.getTime())[0] ?? null
+  );
+}
+
+/** 最新のバックアップが `maxAgeHours` より古いか（欠落も古い扱い）。 */
+export function isStale(date, now, maxAgeHours) {
+  if (!date) return true;
+  return now.getTime() - date.getTime() > maxAgeHours * 60 * 60 * 1000;
+}
+
 /**
  * KV のキーをローカルの相対パスへ。`..` や空セグメントは `_` にして、
  * バックアップ先の外へ書き出さないようにする。

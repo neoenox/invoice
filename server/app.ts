@@ -258,6 +258,21 @@ export function createApp(dataDir: string): AppContext {
     res.end(pdf);
   });
 
+  // ローカル版は単一ユーザー・認証なし。React 側は認証ありの画面構成なので、
+  // 常に「ログイン済みの管理者」として返す（ブラウザからそのまま使えるように）。
+  app.get('/api/auth/status', (_req, res) => {
+    res.json({ hasUser: true, signedIn: true, email: 'local@localhost', role: 'admin', status: 'active' });
+  });
+  app.post('/api/auth/logout', (_req, res) => {
+    res.json({ ok: true });
+  });
+  app.get('/api/account', (_req, res) => {
+    res.json({ email: 'local@localhost', role: 'admin', status: 'active' });
+  });
+  app.post('/api/account/password', (_req, res) => {
+    res.status(400).json({ error: 'ローカル版ではパスワード認証を使いません' });
+  });
+
   const distDir = path.resolve('dist');
   if (fs.existsSync(distDir)) app.use(express.static(distDir));
 

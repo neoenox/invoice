@@ -1,8 +1,7 @@
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-// @ts-expect-error 型定義のない JS モジュール
-import { buildManifest, formatStamp, isInside, kvKeyToPath, parseStamp, selectExpired } from '../scripts/backup-lib.mjs';
+import { buildManifest, formatStamp, isInside, isStale, kvKeyToPath, newestStamp, parseStamp, selectExpired } from '../scripts/backup-lib.mjs';
 
 describe('バックアップの純粋ロジック（issue #25）', () => {
   it('日時のスタンプを往復できる', () => {
@@ -32,6 +31,18 @@ describe('バックアップの純粋ロジック（issue #25）', () => {
     expect(selectExpired(names, 3)).toEqual([]);
     expect(selectExpired(['20260103-000000'], 0)).toEqual(['20260103-000000']);
     expect(selectExpired([], 3)).toEqual([]);
+  });
+
+  it('最新のバックアップを選び、古さを判定する', () => {
+    const names = ['20260101-000000', '20260103-000000', 'memo', '20260102-000000'];
+    expect(newestStamp(names)?.name).toBe('20260103-000000');
+    expect(newestStamp(['memo'])).toBeNull();
+
+    const now = new Date(2026, 0, 4, 12, 0, 0);
+    const latest = new Date(2026, 0, 3, 3, 0, 0);
+    expect(isStale(latest, now, 36)).toBe(false); // 33時間
+    expect(isStale(latest, now, 24)).toBe(true); // 33時間 > 24時間
+    expect(isStale(null, now, 36)).toBe(true);
   });
 
   it('KV のキーを安全な相対パスにする（.. を作らない）', () => {

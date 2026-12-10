@@ -252,14 +252,16 @@ npm run dev:worker   # http://127.0.0.1:8787
 ## テストと CI
 
 ```bash
-npm test                      # 全テスト（PDF E2E を含む。Chrome/Edge が必要）
-npx vitest run tests/pdf.e2e.test.ts   # 帳票の E2E（Chrome/Edge が必要）
+npm test                      # ユニット/統合（E2E を除く）
+npm run test:pdf              # 帳票の E2E（Chrome/Edge が必要）
+npm run test:ui               # 画面の E2E（ビルド + Chrome/Edge）
 node scripts/smoke.mjs        # デプロイ後のスモーク（読み取りのみ）
 ```
 
 - Worker のテストは `app.request()` を直接叩き、`node:sqlite` に全マイグレーションを適用した D1 アダプタを使う（`tests/worker-*.test.ts`）。認証・承認待ち・セッション失効・テナント分離・採番の競合・Access の email 突合はここで回帰を見ている。
 - CI（`.github/workflows/deploy.yml`）は `npm ci` で lock どおりにインストールし、型・テスト・ビルドを確認する。lock には Linux 用の optional 依存も含めてあるので、プラットフォームを混ぜても再現する。`npm audit` はレポートのみ（失敗にはしない）。
 - `pdf` ジョブが Chrome と Noto CJK フォントを入れて PDF E2E を実行する。PR でも main でも必須。
+- `ui` ジョブが実ブラウザで画面を確認する（発行済みの読み取り専用、数量エラーの表示と PDF ボタンの無効化、プレビューの sandbox）。PR でも main でも必須。
 - main へのデプロイ後、`scripts/smoke.mjs` が走る。`SMOKE_EMAIL` / `SMOKE_PASSWORD`（スモーク専用ユーザー）を Secrets に入れておくと、ログイン→請求書作成→PDF→削除まで確認する。無ければ読み取り（status・未認証 401・フォント CSS）だけ。
 
 ## データ移行（ローカルの invoice.db から）
@@ -321,6 +323,14 @@ node E:\invoice\scripts\backup.mjs --out D:\backups\invoice --keep 14
 # cron（毎日 3:00）
 0 3 * * * cd /path/to/invoice && node scripts/backup.mjs --out /backups/invoice --keep 14 >> /var/log/invoice-backup.log 2>&1
 ```
+
+### 失敗の検知
+
+- 失敗すると `<out>/last-error.json` に時刻と理由を残し、`BACKUP_WEBHOOK_URL`（Slack/Discord 互換の JSON）があれば POST する
+- 成功すると `<out>/last-run.json` を更新し、`last-error.json` を消す
+- 鮮度だけを確認する: `node scripts/backup.mjs --out D:\backups\invoice --check --max-age-hours 36`（古い・欠けていれば exit 1）
+- タスクスケジューラの「前回の実行結果」が 0 以外なら失敗。`--check` を2本目のタスクで回すと、止まったことに気づける
+- `BACKUP_NOTIFY=always` を付けると成功時も通知する（既定は失敗時のみ）
 
 ### 復旧手順（四半期に1回は訓練する）
 
