@@ -340,10 +340,37 @@ async function existingNumbers(db: D1Database, owner: number): Promise<string[]>
   ).map((row) => row.number);
 }
 
-function insertLines(db: D1Database, invoiceId: number, lines: InvoiceLine[]) {
+/**
+ * `EXISTS (...)` の中身。同じ batch の先頭の更新が実際に効いたときだけ、後続の文を効かせる。
+ * batch は原子なので、条件が偽なら他の文も no-op になり、DB は変わらない。
+ */
+interface Guard {
+  /** `SELECT 1 FROM ...` の形。値は bind で渡す。 */
+  sql: string;
+  params: (string | number)[];
+}
+
+/**
+ * 先頭の UPDATE が効いたかを表す条件。WHERE と同じ組に、その書き込みだけが入れる
+ * `updated_at` を加える。revision だけだと、別の保存がちょうど expected + 1 まで進めたときに
+ * 「自分の更新が効いた」と誤認し、明細を消してしまう。
+ */
+function updateGuard(id: number, owner: number, revision: number, updatedAt: string): Guard {
+  return {
+    sql: 'SELECT 1 FROM invoices WHERE id = ? AND owner_id = ? AND revision = ? AND updated_at = ?',
+    params: [id, owner, revision, updatedAt],
+  };
+}
+
+/** 更新が1行でも効いたか（条件付き UPDATE の結果判定）。 */
+function applied(result: D1Result | undefined): boolean {
+  return (result?.meta.changes ?? 0) > 0;
+}
+
+function insertLines(db: D1Database, invoiceId: number, lines: InvoiceLine[], guard?: Guard) {
   const statement = db.prepare(
     `INSERT INTO invoice_lines (invoice_id, position, item_id, name, quantity_milli, unit, unit_price, tax_rate, tax_category)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+     ${guard ? `SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (${guard.sql})` : 'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'}`,
   );
   return lines.map((line, index) =>
     statement.bind(
@@ -356,6 +383,7 @@ function insertLines(db: D1Database, invoiceId: number, lines: InvoiceLine[]) {
       line.unit_price,
       line.tax_rate,
       line.tax_category ?? '',
+      ...(guard?.params ?? []),
     ),
   );
 }
@@ -379,7 +407,10 @@ async function sha256Hex(text: string): Promise<string> {
  *
  * 行ごとに `hash = sha256(prev_hash + 内容)` を持たせ、同じユーザーの前の行と鎖でつなぐ。
  * 途中の行を書き換えると以降のハッシュが合わなくなる（`verifyAuditChain`）。
- * 同時刻の2書き込みは鎖が分かれ得るので、検証は「最後の行から遡ってたどれる範囲」で行う。
+ * 並行保存では同じ prev_hash を読むことがあるため、`(owner_id, prev_hash)` の UNIQUE で
+ * 監査リース（`withAuditLease`）で直列化する（issue #42）。
+ *
+ * `guard` を渡すと、条件が真のときだけ INSERT する（同じ batch の更新が効いたかに連動させる）。
  */
 async function auditStatement(
   db: D1Database,
@@ -389,6 +420,7 @@ async function auditStatement(
   before: unknown,
   after: unknown,
   actor?: string | null,
+  guard?: Guard,
 ) {
   const at = new Date().toISOString();
   const beforeJson = before === undefined ? null : JSON.stringify(before);
@@ -415,7 +447,7 @@ async function auditStatement(
   return db
     .prepare(
       `INSERT INTO audit_log (owner_id, entity, entity_id, invoice_id, action, before_json, after_json, at, actor, prev_hash, hash)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       ${guard ? `SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (${guard.sql})` : 'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'}`,
     )
     .bind(
       owner,
@@ -429,7 +461,60 @@ async function auditStatement(
       actor ?? null,
       prevHash,
       hash,
+      ...(guard?.params ?? []),
     );
+}
+
+/** 監査リースの保持時間と待ち方。 */
+const AUDIT_LEASE_MS = 10_000;
+const AUDIT_LEASE_ATTEMPTS = 40;
+const AUDIT_LEASE_WAIT_MS = 25;
+
+/** 監査リースが取れなかったとき（HTTP では 409）。 */
+export class AuditLeaseBusyError extends Error {
+  constructor() {
+    super('他の更新と重なりました。少し待ってからもう一度お試しください。');
+    this.name = 'AuditLeaseBusyError';
+  }
+}
+
+/**
+ * 監査ログを書く操作を所有者単位で直列化する（issue #42）。
+ *
+ * 既存の `pdf_leases` と同じく、D1 の書き込み直列化 + `INSERT OR IGNORE` で
+ * 1人だけがリースを取れる。リースの中で「最新ハッシュを読む → 計算 → INSERT」を
+ * 行うので、並行保存でも鎖が分岐しない。プロセスが落ちたリースは TTL で回収する。
+ */
+async function withAuditLease<T>(db: D1Database, owner: number, operation: () => Promise<T>): Promise<T> {
+  const token = crypto.randomUUID();
+  let acquired = false;
+  for (let attempt = 0; attempt < AUDIT_LEASE_ATTEMPTS && !acquired; attempt += 1) {
+    const result = await db
+      .prepare('INSERT OR IGNORE INTO audit_lease (owner_id, token, expires_at) VALUES (?, ?, ?)')
+      .bind(owner, token, Date.now() + AUDIT_LEASE_MS)
+      .run();
+    if ((result.meta.changes ?? 0) > 0) {
+      acquired = true;
+      break;
+    }
+    // 期限切れのリースは回収して再試行する。
+    await db
+      .prepare('DELETE FROM audit_lease WHERE owner_id = ? AND expires_at < ?')
+      .bind(owner, Date.now())
+      .run();
+    await new Promise((resolve) => setTimeout(resolve, AUDIT_LEASE_WAIT_MS));
+  }
+  if (!acquired) throw new AuditLeaseBusyError();
+  try {
+    return await operation();
+  } finally {
+    // 自分のリースだけを消す（TTL 切れで別の人が取っていたら消さない）。
+    await db
+      .prepare('DELETE FROM audit_lease WHERE owner_id = ? AND token = ?')
+      .bind(owner, token)
+      .run()
+      .catch(() => undefined);
+  }
 }
 
 /** 請求書以外の管理操作（ユーザーの承認・削除など）を記録する。 */
@@ -442,7 +527,9 @@ export async function recordAudit(
   after: unknown,
   actor?: string | null,
 ): Promise<void> {
-  await (await auditStatement(db, owner, target, action, before, after, actor)).run();
+  await withAuditLease(db, owner, async () => {
+    await (await auditStatement(db, owner, target, action, before, after, actor)).run();
+  });
 }
 
 export interface AuditRow {
@@ -512,6 +599,8 @@ export async function verifyAuditChain(db: D1Database, owner: number): Promise<n
 
   let previous = '';
   for (const row of rows) {
+    // チェーン導入前の行（hash が空）は検証対象外。最初の非空ハッシュから見る。
+    if (row.hash === '') continue;
     if (row.prev_hash !== previous) return row.id;
     const expected = await sha256Hex(
       [
@@ -579,9 +668,12 @@ export async function createInvoice(
         .run();
       const id = Number(result.meta.last_row_id);
       const created = (await getInvoice(db, owner, id))!;
-      await (
-        await auditStatement(db, owner, { entity: 'invoice', entityId: id, invoiceId: id }, 'create', undefined, created, actor)
-      ).run();
+      // 監査鎖の衝突で採番のやり直しに入ると請求書が二重にできるので、ここで先に片付ける。
+      await withAuditLease(db, owner, async () => {
+        await (
+          await auditStatement(db, owner, { entity: 'invoice', entityId: id, invoiceId: id }, 'create', undefined, created, actor)
+        ).run();
+      });
       return created;
     } catch (error) {
       if (!isUniqueViolation(error)) throw error;
@@ -647,7 +739,8 @@ function invoiceContent(input: InvoiceInput): string {
  * 発行済みは内容の変更を拒否する（同一内容の保存は no-op）。status は保存しない。
  *
  * `expectedRevision` を渡すと楽観ロックを行う（issue #7）。読んでから書くまでの間に
- * 他の保存が入る TOCTOU は残るが、クライアントの直列化と併用すれば実用上は防げる。
+ * 他の保存が入る TOCTOU も、UPDATE の `revision = ?` 条件で塞ぐ（issue #41）。
+ * 古いクライアント（revision 未送信）は読んだ revision を条件に使う。
  */
 export async function saveInvoice(
   db: D1Database,
@@ -668,39 +761,53 @@ export async function saveInvoice(
     if (invoiceContent(before) !== invoiceContent(input)) throw new InvoiceLockedError();
     return before;
   }
-  const now = new Date().toISOString();
-  // 監査ログには実際に保存された status を残す（input.status は使わない）。
-  const audit = await auditStatement(
-    db,
-    owner,
-    { entity: 'invoice', entityId: id, invoiceId: id },
-    'update',
-    before,
-    { ...input, status: before?.status ?? 'draft' },
-    actor,
-  );
-  await db.batch([
-    db
-      .prepare(
-        `UPDATE invoices SET number = ?, issue_date = ?, due_date = ?, customer_json = ?, note = ?,
-                updated_at = ?, revision = revision + 1
-         WHERE id = ? AND owner_id = ?`,
-      )
-      .bind(
-        input.number,
-        input.issue_date,
-        input.due_date,
-        JSON.stringify(input.customer),
-        input.note,
-        now,
-        id,
-        owner,
-      ),
-    db.prepare('DELETE FROM invoice_lines WHERE invoice_id = ?').bind(id),
-    ...insertLines(db, id, input.lines),
-    audit,
-  ]);
-  return (await getInvoice(db, owner, id))!;
+  // ここで読んだ revision がこの保存の土台。監査鎖の衝突でやり直すときも読み直さない
+  // （読み直すと、別の保存に追い越されていても上書きしてしまう）。
+  const expected = expectedRevision ?? before?.revision ?? 1;
+  return withAuditLease(db, owner, async () => {
+    const now = new Date().toISOString();
+    const guard = updateGuard(id, owner, expected + 1, now);
+    // 監査ログには実際に保存された status を残す（input.status は使わない）。
+    const audit = await auditStatement(
+      db,
+      owner,
+      { entity: 'invoice', entityId: id, invoiceId: id },
+      'update',
+      before,
+      { ...input, status: before?.status ?? 'draft' },
+      actor,
+      guard,
+    );
+    const [updated] = await db.batch([
+      db
+        .prepare(
+          `UPDATE invoices SET number = ?, issue_date = ?, due_date = ?, customer_json = ?, note = ?,
+                  updated_at = ?, revision = revision + 1
+           WHERE id = ? AND owner_id = ? AND revision = ? AND status = 'draft'`,
+        )
+        .bind(
+          input.number,
+          input.issue_date,
+          input.due_date,
+          JSON.stringify(input.customer),
+          input.note,
+          now,
+          id,
+          owner,
+          expected,
+        ),
+      db
+        .prepare(
+          `DELETE FROM invoice_lines WHERE invoice_id = ?
+           AND EXISTS (${guard.sql})`,
+        )
+        .bind(id, ...guard.params),
+      ...insertLines(db, id, input.lines, guard),
+      audit,
+    ]);
+    if (!applied(updated)) throw new InvoiceConflictError();
+    return (await getInvoice(db, owner, id))!;
+  });
 }
 
 export async function duplicateInvoice(
@@ -742,9 +849,11 @@ export async function duplicateInvoice(
   };
   const statements = insertLines(db, newId, source.lines);
   if (statements.length) await db.batch(statements);
-  await (
-    await auditStatement(db, owner, { entity: 'invoice', entityId: newId, invoiceId: newId }, 'duplicate', { from: id }, copy, actor)
-  ).run();
+  await withAuditLease(db, owner, async () => {
+    await (
+      await auditStatement(db, owner, { entity: 'invoice', entityId: newId, invoiceId: newId }, 'duplicate', { from: id }, copy, actor)
+    ).run();
+  });
   return getInvoice(db, owner, newId);
 }
 
@@ -754,23 +863,22 @@ export async function deleteInvoice(
   id: number,
   actor?: string | null,
 ): Promise<boolean> {
-  const before = await getInvoice(db, owner, id);
-  if (!before) return false;
-  // 履歴を先に残してから削除する（明細は ON DELETE CASCADE で消える）。
-  const audit = await auditStatement(
-    db,
-    owner,
-    { entity: 'invoice', entityId: id, invoiceId: id },
-    'delete',
-    before,
-    undefined,
-    actor,
-  );
-  await db.batch([
-    audit,
-    db.prepare('DELETE FROM invoices WHERE id = ? AND owner_id = ?').bind(id, owner),
-  ]);
-  return true;
+  return withAuditLease(db, owner, async () => {
+    const before = await getInvoice(db, owner, id);
+    if (!before) return false;
+    // 履歴を先に残してから削除する（明細は ON DELETE CASCADE で消える）。
+    const audit = await auditStatement(
+      db,
+      owner,
+      { entity: 'invoice', entityId: id, invoiceId: id },
+      'delete',
+      before,
+      undefined,
+      actor,
+    );
+    await db.batch([audit, db.prepare('DELETE FROM invoices WHERE id = ? AND owner_id = ?').bind(id, owner)]);
+    return true;
+  });
 }
 
 export async function setInvoiceStatus(
@@ -783,21 +891,23 @@ export async function setInvoiceStatus(
   // 発行は revision を増やさない。PDF 出力直後にクライアントが「発行済み + 同一内容」を
   // 保存しに来る（no-op）ので、ここで増やすとその保存が 409 になってしまう。
   const now = new Date().toISOString();
-  const audit = await auditStatement(
-    db,
-    owner,
-    { entity: 'invoice', entityId: id, invoiceId: id },
-    `status:${status}`,
-    undefined,
-    { status },
-    actor,
-  );
-  await db.batch([
-    db
-      .prepare('UPDATE invoices SET status = ?, updated_at = ? WHERE id = ? AND owner_id = ?')
-      .bind(status, now, id, owner),
-    audit,
-  ]);
+  await withAuditLease(db, owner, async () => {
+    const audit = await auditStatement(
+      db,
+      owner,
+      { entity: 'invoice', entityId: id, invoiceId: id },
+      `status:${status}`,
+      undefined,
+      { status },
+      actor,
+    );
+    await db.batch([
+      db
+        .prepare('UPDATE invoices SET status = ?, updated_at = ? WHERE id = ? AND owner_id = ?')
+        .bind(status, now, id, owner),
+      audit,
+    ]);
+  });
 }
 
 /** バイト列の SHA-256（16進）。発行した PDF の同一性に使う（issue #12）。 */
@@ -809,32 +919,44 @@ export async function hashBytes(bytes: Uint8Array): Promise<string> {
 /**
  * PDF を発行済みにし、発行時点のスナップショット（ハッシュ・KV のキー・日時・発行者）を残す。
  * PDF の実体は KV に置き、再出力はこれをそのまま返す。
+ *
+ * `expectedRevision`（描画前に読んだ revision）が DB と食い違えば、描画中に内容が変わった
+ * ということなので発行しない（issue #40）。status は条件に付けない（再発行 `reissue=1` も通す）。
  */
 export async function markIssued(
   db: D1Database,
   owner: number,
   id: number,
   snapshot: { hash: string; key: string; actor?: string | null },
+  expectedRevision?: number | null,
 ): Promise<void> {
-  const at = new Date().toISOString();
-  const audit = await auditStatement(
-    db,
-    owner,
-    { entity: 'invoice', entityId: id, invoiceId: id },
-    'issue',
-    undefined,
-    { hash: snapshot.hash, key: snapshot.key, issued_at: at },
-    snapshot.actor,
-  );
-  await db.batch([
-    db
-      .prepare(
-        `UPDATE invoices SET status = 'issued', issued_at = ?, issued_by = ?, issued_hash = ?, issued_pdf_key = ?, updated_at = ?
-         WHERE id = ? AND owner_id = ?`,
-      )
-      .bind(at, snapshot.actor ?? null, snapshot.hash, snapshot.key, at, id, owner),
-    audit,
-  ]);
+  const before = await getInvoice(db, owner, id);
+  const expected = expectedRevision ?? before?.revision ?? 1;
+  await withAuditLease(db, owner, async () => {
+    const at = new Date().toISOString();
+    // UPDATE の WHERE と同じ組。更新が効かなければ監査ログも入らない。
+    const guard = updateGuard(id, owner, expected, at);
+    const audit = await auditStatement(
+      db,
+      owner,
+      { entity: 'invoice', entityId: id, invoiceId: id },
+      'issue',
+      undefined,
+      { hash: snapshot.hash, key: snapshot.key, issued_at: at },
+      snapshot.actor,
+      guard,
+    );
+    const [updated] = await db.batch([
+      db
+        .prepare(
+          `UPDATE invoices SET status = 'issued', issued_at = ?, issued_by = ?, issued_hash = ?, issued_pdf_key = ?, updated_at = ?
+           WHERE id = ? AND owner_id = ? AND revision = ?`,
+        )
+        .bind(at, snapshot.actor ?? null, snapshot.hash, snapshot.key, at, id, owner, expected),
+      audit,
+    ]);
+    if (!applied(updated)) throw new InvoiceConflictError();
+  });
 }
 
 interface SummaryRow {
