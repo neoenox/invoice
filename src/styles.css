@@ -677,6 +677,32 @@ button.back {
   cursor: pointer;
 }
 
+/* 編集中でも発行元の誤りに気づけるようにする（編集・設定への導線）。 */
+.issuer-summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.issuer-summary .issuer-name {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.issuer-summary .issuer-reg {
+  font-variant-numeric: tabular-nums;
+}
+
+.issuer-summary .issuer-warning {
+  color: var(--danger);
+}
+
 .editor-title {
   font-weight: 650;
   font-size: 14px;

@@ -127,6 +127,10 @@ beforeAll(async () => {
   issuedId = await createInvoice('発行済み商事');
   db.prepare("UPDATE invoices SET status = 'issued' WHERE id = ?").run(issuedId);
   draftId = await createInvoice('下書き商事');
+  await jsonRequest('/api/settings', {
+    method: 'PUT',
+    body: JSON.stringify({ company_name: 'テスト事務所', registration_no: 'T1234567890123' }),
+  });
   mobileDraftId = await createInvoice('スマホ商事');
 
   browser = await puppeteer.launch({
@@ -201,6 +205,18 @@ describe('請求書エディタ（実ブラウザ）', () => {
 
     const invoice = (await (await fetch(`${base}/api/invoices/${draftId}`)).json()) as { status: string };
     expect(invoice.status).toBe('draft');
+    await page.close();
+  }, 60_000);
+
+  it('エディタに発行元の要約と設定への導線がある', async () => {
+    const page = await open(`#/invoices/${draftId}`);
+    await page.waitForSelector('.issuer-summary', { timeout: 15_000 });
+
+    const summary = await page.$eval('.issuer-summary', (element) => element.textContent ?? '');
+    expect(summary).toContain('テスト事務所');
+    expect(summary).toContain('T1234567890123');
+    expect(await page.$eval('.issuer-summary a', (element) => element.getAttribute('href'))).toBe('#/settings');
+
     await page.close();
   }, 60_000);
 
@@ -413,7 +429,7 @@ describe('請求書一覧（実ブラウザ）', () => {
 
     expect(buttons.draft).toContain('開いて確認');
     expect(buttons.draft).not.toContain('PDF');
-    expect(buttons.issued).toContain('PDF');
+    expect(buttons.issued).toContain('PDF再出力');
 
     await page.evaluate((id) => {
       const rows = Array.from(document.querySelectorAll('table.table tbody tr'));

@@ -118,7 +118,28 @@ describe('入力検証', () => {
     const response = await fetch(`${base}/api/invoices/${invoice.id}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(invoiceBody(invoice.number, { issue_date: '2028-02-29' })),
+      body: JSON.stringify(invoiceBody(invoice.number, { issue_date: '2028-02-29', due_date: '2028-03-31' })),
+    });
+    expect(response.status).toBe(200);
+  });
+
+  it('支払期限が発行日より前なら 400', async () => {
+    const invoice = await createInvoice();
+    const response = await fetch(`${base}/api/invoices/${invoice.id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(invoiceBody(invoice.number, { issue_date: '2026-12-10', due_date: '2026-12-01' })),
+    });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: '支払期限は発行日以降にしてください' });
+  });
+
+  it('支払期限が発行日と同じ日なら通す', async () => {
+    const invoice = await createInvoice();
+    const response = await fetch(`${base}/api/invoices/${invoice.id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(invoiceBody(invoice.number, { issue_date: '2026-12-10', due_date: '2026-12-10' })),
     });
     expect(response.status).toBe(200);
   });
