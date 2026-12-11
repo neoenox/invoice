@@ -19,7 +19,7 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(url: string, init: RequestInit = {}): Promise<T> {
+async function requestResponse(url: string, init: RequestInit = {}): Promise<Response> {
   const response = await fetch(url, {
     headers: { 'Content-Type': 'application/json' },
     ...init,
@@ -35,6 +35,11 @@ async function request<T>(url: string, init: RequestInit = {}): Promise<T> {
     if (response.status === 401) window.dispatchEvent(new Event('invoice:unauthorized'));
     throw new ApiError(message, response.status);
   }
+  return response;
+}
+
+async function request<T>(url: string, init: RequestInit = {}): Promise<T> {
+  const response = await requestResponse(url, init);
   if (response.status === 204) return undefined as T;
   return (await response.json()) as T;
 }
@@ -146,18 +151,7 @@ export const api = {
       params.set('offset', String(page.offset));
     }
     const suffix = params.toString();
-    const response = await fetch(`/api/invoices${suffix ? `?${suffix}` : ''}`);
-    if (!response.ok) {
-      let message = `${response.status} ${response.statusText}`;
-      try {
-        const body = (await response.json()) as { error?: string };
-        if (body?.error) message = body.error;
-      } catch {
-        /* JSON でない場合はステータスのまま */
-      }
-      if (response.status === 401) window.dispatchEvent(new Event('invoice:unauthorized'));
-      throw new ApiError(message, response.status);
-    }
+    const response = await requestResponse(`/api/invoices${suffix ? `?${suffix}` : ''}`);
     const rows = (await response.json()) as InvoiceSummary[];
     const total = Number(response.headers.get('X-Total-Count') ?? rows.length);
     return { rows, total };

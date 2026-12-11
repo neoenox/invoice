@@ -1088,6 +1088,22 @@ function escapeLike(text: string): string {
  * 一覧を返す。明細は JOIN で1クエリにまとめる（D1 は1クエリのバインド上限が100件のため、
  * id を IN (...) に並べる方式は使わない）。
  */
+/** 一覧・件数で共通の絞り込み条件。 */
+function invoiceFilters(owner: number, query: string, status: string): { where: string; params: (string | number)[] } {
+  const parts = ['i.owner_id = ?'];
+  const params: (string | number)[] = [owner];
+  if (query) {
+    const pattern = `%${escapeLike(query)}%`;
+    parts.push("(i.number LIKE ? ESCAPE '\\' OR i.customer_json LIKE ? ESCAPE '\\')");
+    params.push(pattern, pattern);
+  }
+  if (status) {
+    parts.push('i.status = ?');
+    params.push(status);
+  }
+  return { where: parts.join(' AND '), params };
+}
+
 export async function listInvoices(
   db: D1Database,
   owner: number,
@@ -1095,22 +1111,11 @@ export async function listInvoices(
   status: string,
   options: { limit?: number; offset?: number } = {},
 ): Promise<InvoiceSummary[]> {
-  const where: string[] = ['i.owner_id = ?'];
-  const params: (string | number)[] = [owner];
-  if (query) {
-    const pattern = `%${escapeLike(query)}%`;
-    where.push("(i.number LIKE ? ESCAPE '\\' OR i.customer_json LIKE ? ESCAPE '\\')");
-    params.push(pattern, pattern);
-  }
-  if (status) {
-    where.push('i.status = ?');
-    params.push(status);
-  }
+  const { where: filter, params } = invoiceFilters(owner, query, status);
 
   const columns = `i.id, i.number, i.issue_date, i.due_date, i.status, i.customer_json,
                       l.id AS line_id, l.item_id, l.name AS line_name, l.quantity_milli, l.unit,
                       l.unit_price, l.tax_rate, l.tax_category`;
-  const filter = where.join(' AND ');
   const orderSql = 'ORDER BY i.issue_date DESC, i.id DESC, l.position, l.id';
   const limit = Math.min(100, Math.max(0, options.limit ?? 0));
   const offset = Math.max(0, options.offset ?? 0);
@@ -1200,19 +1205,9 @@ export async function countInvoices(
   query: string,
   status: string,
 ): Promise<number> {
-  const where: string[] = ['owner_id = ?'];
-  const params: (string | number)[] = [owner];
-  if (query) {
-    const pattern = `%${escapeLike(query)}%`;
-    where.push("(number LIKE ? ESCAPE '\\' OR customer_json LIKE ? ESCAPE '\\')");
-    params.push(pattern, pattern);
-  }
-  if (status) {
-    where.push('status = ?');
-    params.push(status);
-  }
+  const { where: filter, params } = invoiceFilters(owner, query, status);
   const row = await db
-    .prepare(`SELECT COUNT(*) AS n FROM invoices WHERE ${where.join(' AND ')}`)
+    .prepare(`SELECT COUNT(*) AS n FROM invoices i WHERE ${filter}`)
     .bind(...params)
     .first<{ n: number }>();
   return row?.n ?? 0;

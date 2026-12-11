@@ -340,19 +340,9 @@ export function deleteInvoice(db: DatabaseSync, id: number): boolean {
 
 /** 一覧の総件数（ページ送りの表示に使う）。絞り込み条件は `listInvoices` と同じ。 */
 export function countInvoices(db: DatabaseSync, query: string, status: string): number {
-  const where: string[] = [];
-  const params: string[] = [];
-  if (query) {
-    const pattern = `%${query.replace(/[\\%_]/g, (char) => `\\${char}`)}%`;
-    where.push("(number LIKE ? ESCAPE '\\' OR customer_json LIKE ? ESCAPE '\\')");
-    params.push(pattern, pattern);
-  }
-  if (status) {
-    where.push('status = ?');
-    params.push(status);
-  }
+  const { where, params } = invoiceFilters(query, status);
   const row = db
-    .prepare(`SELECT COUNT(*) AS n FROM invoices ${where.length ? `WHERE ${where.join(' AND ')}` : ''}`)
+    .prepare(`SELECT COUNT(*) AS n FROM invoices ${where ? `WHERE ${where}` : ''}`)
     .get(...params) as unknown as { n: number } | undefined;
   return row?.n ?? 0;
 }
@@ -376,27 +366,32 @@ export function getIssuedPdf(db: DatabaseSync, id: number): Uint8Array | null {
   return row?.issued_pdf ?? null;
 }
 
+function invoiceFilters(query: string, status: string): { where: string; params: string[] } {
+  const parts: string[] = [];
+  const params: string[] = [];
+  if (query) {
+    // % と _ は LIKE のワイルドカード。記号を含む検索語が全件一致にならないようエスケープする。
+    const pattern = `%${query.replace(/[\\%_]/g, (char) => `\\${char}`)}%`;
+    parts.push("(number LIKE ? ESCAPE '\\' OR customer_json LIKE ? ESCAPE '\\')");
+    params.push(pattern, pattern);
+  }
+  if (status) {
+    parts.push('status = ?');
+    params.push(status);
+  }
+  return { where: parts.join(' AND '), params };
+}
+
 export function listInvoices(
   db: DatabaseSync,
   query: string,
   status: string,
   options: { limit?: number; offset?: number } = {},
 ): InvoiceSummary[] {
-  const where: string[] = [];
-  const params: (string | number)[] = [];
-  if (query) {
-    // % と _ は LIKE のワイルドカード。記号を含む検索語が全件一致にならないようエスケープする。
-    const pattern = `%${query.replace(/[\\%_]/g, (char) => `\\${char}`)}%`;
-    where.push("(number LIKE ? ESCAPE '\\' OR customer_json LIKE ? ESCAPE '\\')");
-    params.push(pattern, pattern);
-  }
-  if (status) {
-    where.push('status = ?');
-    params.push(status);
-  }
+  const { where, params } = invoiceFilters(query, status);
   const limit = Math.min(100, Math.max(0, options.limit ?? 0));
   const offset = Math.max(0, options.offset ?? 0);
-  const sql = `SELECT * FROM invoices ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY issue_date DESC, id DESC${limit ? ' LIMIT ? OFFSET ?' : ''}`;
+  const sql = `SELECT * FROM invoices ${where ? `WHERE ${where}` : ''} ORDER BY issue_date DESC, id DESC${limit ? ' LIMIT ? OFFSET ?' : ''}`;
   const rows = db
     .prepare(sql)
     .all(...params, ...(limit ? [limit, offset] : [])) as unknown as InvoiceRow[];
