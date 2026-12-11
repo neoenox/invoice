@@ -176,7 +176,7 @@ export function InvoiceListPage({ go }: { go: (hash: string) => void }) {
 
       {rows.length > 0 && (
       <div className="table-scroll">
-      <table className="table">
+      <table className="table invoice-table">
         <thead>
           <tr>
             <th>請求書番号</th>
@@ -191,21 +191,23 @@ export function InvoiceListPage({ go }: { go: (hash: string) => void }) {
         <tbody>
           {rows.map((row) => (
             <tr key={row.id}>
-              <td>
+              <td data-label="請求書番号">
                 <a className="link" href={`#/invoices/${row.id}`}>
                   {row.number}
                 </a>
               </td>
-              <td>{row.customer_name || <span className="muted">（宛名なし）</span>}</td>
-              <td>{formatDateJa(row.issue_date)}</td>
-              <td>{formatDateJa(row.due_date)}</td>
-              <td className="num">¥{formatMoney(row.total)}</td>
-              <td>
+              <td data-label="顧客">{row.customer_name || <span className="muted">（宛名なし）</span>}</td>
+              <td data-label="発行日">{formatDateJa(row.issue_date)}</td>
+              <td data-label="支払期限">{formatDateJa(row.due_date)}</td>
+              <td className="num" data-label="金額（税込）">
+                ¥{formatMoney(row.total)}
+              </td>
+              <td data-label="状態">
                 <span className={row.status === 'issued' ? 'badge badge-issued' : 'badge'}>
                   {row.status === 'issued' ? '発行済み' : '下書き'}
                 </span>
               </td>
-              <td className="actions">
+              <td className="actions" data-label="操作">
                 {row.status === 'issued' ? (
                   <button
                     type="button"
