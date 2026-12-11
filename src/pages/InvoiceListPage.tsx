@@ -51,7 +51,15 @@ export function InvoiceListPage({ go }: { go: (hash: string) => void }) {
     }
   };
 
+  /**
+   * 発行済みの PDF を再ダウンロードする。下書きはここから発行させない
+   * （PDF API は下書きを発行済みにするため）。下書きは編集画面で確認してもらう。
+   */
   const download = async (row: InvoiceSummary) => {
+    if (row.status !== 'issued') {
+      go(`#/invoices/${row.id}`);
+      return;
+    }
     try {
       const { blob, filename } = await api.downloadPdf(row.id);
       downloadBlob(blob, filename);
@@ -196,9 +204,25 @@ export function InvoiceListPage({ go }: { go: (hash: string) => void }) {
                 </span>
               </td>
               <td className="actions">
-                <button type="button" className="btn btn-small" onClick={() => download(row)}>
-                  PDF
-                </button>
+                {row.status === 'issued' ? (
+                  <button
+                    type="button"
+                    className="btn btn-small"
+                    title="発行済みの PDF を再ダウンロード"
+                    onClick={() => void download(row)}
+                  >
+                    PDF
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn btn-small"
+                    title="編集画面で内容を確認してから発行します"
+                    onClick={() => go(`#/invoices/${row.id}`)}
+                  >
+                    開いて確認
+                  </button>
+                )}
                 <button
                   type="button"
                   className="btn btn-small"
