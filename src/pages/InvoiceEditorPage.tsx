@@ -12,7 +12,18 @@ import { MAX_LINES, TAX_CATEGORIES } from '../../shared/validate';
 import { api } from '../api';
 import { PreviewPane } from '../components/PreviewPane';
 import { downloadBlob } from '../download';
-import { draftTotals, emptyLine, invalidQuantityLines, toDraft, toPayload, type Draft, type DraftLine } from '../draft';
+import {
+  draftTotals,
+  duplicateLineAt,
+  emptyLine,
+  invalidQuantityLines,
+  saveUntilCurrent,
+  toDraft,
+  toPayload,
+  type Draft,
+  type DraftLine,
+  type SaveResult,
+} from '../draft';
 
 const HONORIFICS = ['御中', '様'];
 const TAX_RATES = [10, 8, 0];
@@ -110,10 +121,10 @@ export function InvoiceEditorPage({ id }: { id: number }) {
    * 完了時は開始時の版と比べ、古ければ「保存済み」にしない（後続の保存を待つ）。
    */
   const save = useCallback(
-    (value: Draft): Promise<boolean> => {
+    (value: Draft): Promise<SaveResult> => {
       setSaveState('saving');
       const version = draftVersionRef.current;
-      const run = saveQueue.current.then(async (): Promise<boolean> => {
+      const run = saveQueue.current.then(async (): Promise<SaveResult> => {
         try {
           const saved = await api.saveInvoice(id, toPayload(value), revisionRef.current);
           revisionRef.current = saved.revision ?? revisionRef.current;
@@ -121,18 +132,18 @@ export function InvoiceEditorPage({ id }: { id: number }) {
             // 保存中に編集された。この内容はサーバーに残っているが、手元は未保存のまま。
             // 数量エラーの表示（保存を呼ばない）だけは上書きしない。
             setSaveState((current) => (current === 'invalid' ? current : 'saving'));
-            return true;
+            return 'stale';
           }
           setSavedAt(new Date().toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' }));
           setSaveState('saved');
           setUnsaved(false);
           setError('');
-          return true;
+          return 'saved';
         } catch (cause) {
           // 409（他の場所で更新）もここで表示する。自動リトライや強制上書きはしない。
           setSaveState('error');
           setError((cause as Error).message);
-          return false;
+          return 'failed';
         }
       });
       saveQueue.current = run;
@@ -315,15 +326,9 @@ export function InvoiceEditorPage({ id }: { id: number }) {
     if (remaining > 0) focusLine(Math.min(index, remaining - 1), 'name');
   };
 
+  /** 複製も 300 行の上限を守る（以前は上限が無く、保存できなくなった）。 */
   const duplicateLine = (index: number) =>
-    setDraft((current) => {
-      if (!current) return current;
-      const line = current.lines[index];
-      if (!line) return current;
-      const lines = [...current.lines];
-      lines.splice(index + 1, 0, { ...line, key: crypto.randomUUID() });
-      return { ...current, lines };
-    });
+    setDraft((current) => (current ? { ...current, lines: duplicateLineAt(current.lines, index) } : current));
 
   /** 上限に達したら行を増やさない（issue #46。サーバーも 300 行超を 400 で拒否する）。 */
   const atLineLimit = draft.lines.length >= MAX_LINES;
@@ -361,11 +366,32 @@ export function InvoiceEditorPage({ id }: { id: number }) {
     };
 
   const invalidQuantity = invalidQuantityLines(draft);
+  // 発行元の会社名も発行条件に入れる（サーバーも会社名が空なら 400 で拒む）。
+  const hasIssuerName = Boolean(settings?.company_name.trim());
   const canExport =
-    draft.customer.name.trim().length > 0 && draft.lines.length > 0 && invalidQuantity.length === 0;
+    draft.customer.name.trim().length > 0 &&
+    draft.lines.length > 0 &&
+    invalidQuantity.length === 0 &&
+    hasIssuerName;
   const exportBlockedReason = invalidQuantity.length
     ? quantityErrorMessage(invalidQuantity[0]!)
-    : '宛名と明細を入力してください';
+    : !hasIssuerName
+      ? '設定で発行元の会社名を入力してください'
+      : '宛名と明細を入力してください';
+
+  /**
+   * 最新の入力が保存されるまで待つ。
+   * 保存中に編集されると `save` は 'stale' を返すので、最新の内容で保存し直す。
+   * 編集が続いて追いつかないときは、古い内容の PDF を出さずに中止する。
+   */
+  const saveLatest = async (): Promise<boolean> => {
+    const result = await saveUntilCurrent(() => draftRef.current, save);
+    if (result === 'saved') return true;
+    if (result === 'stale') {
+      setError('入力が続いているため出力を中止しました。少し待ってからもう一度お試しください。');
+    }
+    return false;
+  };
 
   const exportPdf = async () => {
     const current = draftRef.current;
@@ -380,9 +406,9 @@ export function InvoiceEditorPage({ id }: { id: number }) {
     setExporting(true);
     setError('');
     try {
-      // 未完了の保存（デバウンス待ちで飛んだものも含む）が終わってから PDF を取る。
+      // 最新の入力が保存されてから PDF を取る。
       // 保存に失敗した（競合した）場合は、古い内容の PDF を出さないよう中断する。
-      if (!(await save(current))) return;
+      if (!(await saveLatest())) return;
       const { blob, filename } = await api.downloadPdf(id);
       downloadBlob(blob, filename);
       setDraft((value) => (value ? { ...value, status: 'issued' } : value));
@@ -409,8 +435,8 @@ export function InvoiceEditorPage({ id }: { id: number }) {
     setExportingExcel(true);
     setError('');
     try {
-      // PDF と同じく、保存に失敗した（競合した）ときは古い内容を出さない。
-      if (!(await save(current))) return;
+      // PDF と同じく、最新の入力が保存されてから取得する。
+      if (!(await saveLatest())) return;
       const { blob, filename } = await api.downloadInvoiceXlsx(id);
       downloadBlob(blob, filename);
     } catch (cause) {
@@ -779,8 +805,9 @@ export function InvoiceEditorPage({ id }: { id: number }) {
                         <button
                           type="button"
                           className="icon-btn icon-btn-label"
-                          title="この行を複製"
+                          title={atLineLimit ? `明細は${MAX_LINES}行までです` : 'この行を複製'}
                           aria-label={`${index + 1}行目を複製`}
+                          disabled={atLineLimit}
                           onClick={() => duplicateLine(index)}
                         >
                           <span aria-hidden="true">⧉</span>

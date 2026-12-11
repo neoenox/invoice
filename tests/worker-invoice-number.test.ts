@@ -4,7 +4,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { D1Database } from '@cloudflare/workers-types';
 import type { Context } from 'hono';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Env } from '../worker/env';
 import { sessionCookie } from '../worker/gate';
 import { InvoiceNumberConflictError, createInvoice } from '../worker/repo';
@@ -140,6 +140,20 @@ describe('請求書番号の採番', () => {
     expect(response.status).toBe(409);
     const body = (await response.json()) as { error: string };
     expect(body.error).toContain('採番');
+  });
+
+  it('初期発行日は日本時間で決める（UTC の前日にならない）', async () => {
+    await createFirstAdmin(database, PASSWORD_PEPPER, 'admin@example.com', 'Zx9-torikae-2026');
+    // 2026-12-10T15:30:00Z は日本時間の 2026-12-11 00:30。
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-12-10T15:30:00Z'));
+      const invoice = await createInvoice(database, 1);
+      expect(invoice.issue_date).toBe('2026-12-11');
+      expect(invoice.due_date).toBe('2027-01-31');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('同時に2件作っても番号が重複しない', async () => {

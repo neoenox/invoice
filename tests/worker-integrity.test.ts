@@ -140,6 +140,8 @@ beforeEach(async () => {
   owner = (await createFirstAdmin(database, PASSWORD_PEPPER, EMAIL, PASSWORD))!;
   const context = { env: { SESSION_SECRET } } as unknown as Context<{ Bindings: Env }>;
   cookie = (await sessionCookie(context, owner)).split(';')[0] ?? '';
+  // 発行元の会社名を設定しておく（PDF 発行の条件）。
+  db.prepare("INSERT INTO user_settings (user_id, company_name) VALUES (?, 'テスト事務所')").run(owner);
 });
 
 afterEach(() => {

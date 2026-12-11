@@ -661,16 +661,19 @@ app.put('/api/items/:id', async (c) => {
   return c.json(updated);
 });
 
-app.get('/api/invoices', async (c) =>
-  c.json(
-    await repo.listInvoices(
-      c.env.DB,
-      (await accountUserId(c))!,
-      str(c.req.query('q'), 100),
-      str(c.req.query('status'), 10),
-    ),
-  ),
-);
+app.get('/api/invoices', async (c) => {
+  const owner = (await accountUserId(c))!;
+  const query = str(c.req.query('q'), 100);
+  const status = str(c.req.query('status'), 10);
+  const limit = Math.min(100, Math.max(0, int(c.req.query('limit'), 0)));
+  const offset = Math.max(0, int(c.req.query('offset'), 0));
+  const rows = await repo.listInvoices(c.env.DB, owner, query, status, { limit, offset });
+  if (limit) {
+    const total = await repo.countInvoices(c.env.DB, owner, query, status);
+    c.header('X-Total-Count', String(total));
+  }
+  return c.json(rows);
+});
 
 app.post('/api/invoices', async (c) => {
   try {
@@ -875,6 +878,10 @@ app.post('/api/invoices/:id/pdf', async (c) => {
   }
 
   const settings = await repo.getSettings(c.env.DB, owner);
+  // 発行元の会社名が空だと帳票が発行元なしになる。設定画面の必須表示に合わせて拒否する。
+  if (!settings.company_name.trim()) {
+    return c.json({ error: '設定で発行元の会社名を入力してください' }, 400);
+  }
   const [logoUrl, hankoUrl] = await Promise.all([
     settings.logo_file ? imageDataUrl(c.env, owner, settings.logo_file) : Promise.resolve(null),
     settings.hanko_file ? imageDataUrl(c.env, owner, settings.hanko_file) : Promise.resolve(null),

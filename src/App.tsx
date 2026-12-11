@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { api } from './api';
 import type { Route } from './routes';
 import { parseHash } from './routes';
+import { canLeave } from './unsaved';
 import { AccountPage } from './pages/AccountPage';
 import { CustomersPage } from './pages/CustomersPage';
 import { InvoiceEditorPage } from './pages/InvoiceEditorPage';
@@ -125,13 +126,23 @@ export function App() {
               key={item.hash}
               href={item.hash}
               className={item.match.includes(route.name) ? 'active' : ''}
+              onClick={(event) => {
+                if (!canLeave()) event.preventDefault();
+              }}
             >
               {item.label}
             </a>
           ))}
         </nav>
         <div className="sidebar-foot">
-          <a className="sidebar-user" href="#/account" title="アカウント設定">
+          <a
+            className="sidebar-user"
+            href="#/account"
+            title="アカウント設定"
+            onClick={(event) => {
+              if (!canLeave()) event.preventDefault();
+            }}
+          >
             <span className="avatar">{auth.email.slice(0, 1)}</span>
             <span className="who">{auth.email}</span>
           </a>

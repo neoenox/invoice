@@ -26,19 +26,22 @@ import {
 import { backupDaily, openDb } from './db';
 import { renderPdf } from './pdf';
 import {
+  InvoiceLockedError,
   createCustomer,
+  countInvoices,
   createInvoice,
   createItem,
   deleteInvoice,
   duplicateInvoice,
   exportRows,
   getInvoice,
+  getIssuedPdf,
   getSettings,
   listCustomers,
   listInvoices,
   listItems,
+  markIssuedLocal,
   saveInvoice,
-  setInvoiceStatus,
   updateCustomer,
   updateItem,
   updateSettings,
@@ -195,7 +198,15 @@ export function createApp(dataDir: string): AppContext {
   });
 
   app.get('/api/invoices', (req, res) => {
-    res.json(listInvoices(db, str(req.query.q, 100), str(req.query.status, 10)));
+    const query = str(req.query.q, 100);
+    const status = str(req.query.status, 10);
+    const limit = Math.min(100, Math.max(0, int(req.query.limit, 0)));
+    const offset = Math.max(0, int(req.query.offset, 0));
+    const rows = listInvoices(db, query, status, { limit, offset });
+    if (limit) {
+      res.setHeader('X-Total-Count', String(countInvoices(db, query, status)));
+    }
+    res.json(rows);
   });
 
   app.post('/api/invoices', (_req, res) => {
@@ -272,6 +283,9 @@ export function createApp(dataDir: string): AppContext {
     try {
       res.json(saveInvoice(db, id, input));
     } catch (error) {
+      if (error instanceof InvoiceLockedError) {
+        return res.status(409).json({ error: error.message });
+      }
       if (String(error).includes('UNIQUE')) {
         return res.status(409).json({ error: `請求書番号 ${input.number} は既に使われています` });
       }
@@ -299,20 +313,36 @@ export function createApp(dataDir: string): AppContext {
     if (!invoice.customer.name.trim()) return res.status(400).json({ error: '宛名を入力してください' });
     if (!invoice.lines.length) return res.status(400).json({ error: '明細を1行以上入力してください' });
 
-    const html = renderInvoiceHtml(invoice, getSettings(db));
+    const sendPdf = (pdf: Uint8Array) => {
+      const fileName = safeFileName(`請求書_${invoice.number}_${invoice.customer.name}.pdf`);
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="invoice-${safeFileName(invoice.number)}.pdf"; filename*=UTF-8''${encodeURIComponent(fileName)}`,
+      );
+      res.setHeader('Content-Length', String(pdf.length));
+      res.end(pdf);
+    };
+
+    // 発行済みは発行時に保存した PDF をそのまま返す（作り直すと内容が変わり得る）。
+    if (invoice.status === 'issued') {
+      const stored = getIssuedPdf(db, id);
+      if (stored) return sendPdf(stored);
+    }
+
+    const settings = getSettings(db);
+    // 発行元の会社名が空だと帳票が発行元なしになる。設定画面の必須表示に合わせて拒否する。
+    if (!settings.company_name.trim()) {
+      return res.status(400).json({ error: '設定で発行元の会社名を入力してください' });
+    }
+
+    const html = renderInvoiceHtml(invoice, settings);
     // ホストは localOnlyGuard で検証済みだが、<base href> へ渡す前に二重に固定する。
     const baseUrl = `http://${String(req.get('host'))}`;
     const pdf = await renderPdf(html, baseUrl);
 
-    if (invoice.status !== 'issued') setInvoiceStatus(db, id, 'issued');
-    const fileName = safeFileName(`請求書_${invoice.number}_${invoice.customer.name}.pdf`);
-    res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader(
-      'Content-Disposition',
-      `attachment; filename="invoice-${safeFileName(invoice.number)}.pdf"; filename*=UTF-8''${encodeURIComponent(fileName)}`,
-    );
-    res.setHeader('Content-Length', String(pdf.length));
-    res.end(pdf);
+    if (invoice.status !== 'issued') markIssuedLocal(db, id, pdf);
+    sendPdf(pdf);
   });
 
   // ローカル版は単一ユーザー・認証なし。React 側は認証ありの画面構成なので、

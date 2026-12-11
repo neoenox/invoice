@@ -203,3 +203,44 @@ describe('Excel出力', () => {
     expect(new TextDecoder().decode(bytes)).toContain('株式会社エクセル');
   });
 });
+
+function putInvoice(id: number, body: unknown) {
+  return fetch(`${base}/api/invoices/${id}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+}
+
+describe('発行済みの不変性（ローカル版）', () => {
+  it('発行済みは内容の変更を 409 で拒否し、下書きにも戻せない', async () => {
+    const invoice = await createInvoice();
+    const body = invoiceBody(invoice.number);
+    expect((await putInvoice(invoice.id, body)).status).toBe(200);
+    db.prepare("UPDATE invoices SET status = 'issued' WHERE id = ?").run(invoice.id);
+
+    const changed = await putInvoice(invoice.id, invoiceBody(invoice.number, { note: 'あとから変更', status: 'draft' }));
+    expect(changed.status).toBe(409);
+    expect(((await changed.json()) as { error: string }).error).toContain('発行済み');
+
+    const row = db.prepare('SELECT status, note FROM invoices WHERE id = ?').get(invoice.id) as unknown as {
+      status: string;
+      note: string;
+    };
+    expect(row.status).toBe('issued');
+    expect(row.note).toBe('');
+
+    // 同じ内容の保存は no-op として通す（PDF 出力後の自動保存）。
+    expect((await putInvoice(invoice.id, body)).status).toBe(200);
+  });
+
+  it('発行元の会社名が空なら PDF を作らない', async () => {
+    db.prepare("UPDATE settings SET company_name = '' WHERE id = 1").run();
+    const invoice = await createInvoice();
+    expect((await putInvoice(invoice.id, invoiceBody(invoice.number))).status).toBe(200);
+
+    const response = await fetch(`${base}/api/invoices/${invoice.id}/pdf`, { method: 'POST' });
+    expect(response.status).toBe(400);
+    expect(((await response.json()) as { error: string }).error).toContain('会社名');
+  });
+});

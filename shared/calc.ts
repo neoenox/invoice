@@ -69,11 +69,20 @@ export function formatDateJa(isoDate: string): string {
   return `${Number(match[1])}年${Number(match[2])}月${Number(match[3])}日`;
 }
 
+/**
+ * 業務上の「今日」を日本時間（UTC+9）で返す。
+ * Cloudflare Workers は UTC で動くので、環境のローカル時刻に任せると
+ * 日本時間の午前0時〜9時前に作った請求書の発行日が1日ずれる。
+ */
 export function todayISO(now = new Date()): string {
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Tokyo',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(now);
+  const part = (type: 'year' | 'month' | 'day') => parts.find((entry) => entry.type === type)?.value ?? '';
+  return `${part('year')}-${part('month')}-${part('day')}`;
 }
 
 /** 指定日から monthOffset か月後の月末日を ISO 日付で返す。 */

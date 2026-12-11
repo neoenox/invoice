@@ -19,7 +19,7 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(url: string, init: RequestInit = {}): Promise<T> {
+async function requestResponse(url: string, init: RequestInit = {}): Promise<Response> {
   const response = await fetch(url, {
     headers: { 'Content-Type': 'application/json' },
     ...init,
@@ -35,6 +35,11 @@ async function request<T>(url: string, init: RequestInit = {}): Promise<T> {
     if (response.status === 401) window.dispatchEvent(new Event('invoice:unauthorized'));
     throw new ApiError(message, response.status);
   }
+  return response;
+}
+
+async function request<T>(url: string, init: RequestInit = {}): Promise<T> {
+  const response = await requestResponse(url, init);
   if (response.status === 204) return undefined as T;
   return (await response.json()) as T;
 }
@@ -133,12 +138,23 @@ export const api = {
   updateItem: (id: number, body: Partial<Item>) =>
     request<Item>(`/api/items/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
 
-  listInvoices: (query: string, status: string) => {
+  listInvoices: async (
+    query: string,
+    status: string,
+    page?: { limit: number; offset: number },
+  ): Promise<{ rows: InvoiceSummary[]; total: number }> => {
     const params = new URLSearchParams();
     if (query) params.set('q', query);
     if (status) params.set('status', status);
+    if (page) {
+      params.set('limit', String(page.limit));
+      params.set('offset', String(page.offset));
+    }
     const suffix = params.toString();
-    return request<InvoiceSummary[]>(`/api/invoices${suffix ? `?${suffix}` : ''}`);
+    const response = await requestResponse(`/api/invoices${suffix ? `?${suffix}` : ''}`);
+    const rows = (await response.json()) as InvoiceSummary[];
+    const total = Number(response.headers.get('X-Total-Count') ?? rows.length);
+    return { rows, total };
   },
   createInvoice: () => request<Invoice>('/api/invoices', { method: 'POST' }),
   getInvoice: (id: number) => request<Invoice>(`/api/invoices/${id}`),

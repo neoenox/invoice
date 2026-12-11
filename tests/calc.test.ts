@@ -7,6 +7,7 @@ import {
   monthEnd,
   nextInvoiceNumber,
   parseQuantity,
+  todayISO,
 } from '../shared/calc';
 
 describe('lineAmount', () => {
@@ -80,6 +81,16 @@ describe('日付', () => {
     expect(monthEnd('2026-01-31', 1)).toBe('2026-02-28');
     expect(monthEnd('2028-01-15', 1)).toBe('2028-02-29');
     expect(monthEnd('2026-12-05', 1)).toBe('2027-01-31');
+  });
+});
+
+describe('todayISO（日本時間）', () => {
+  it('UTC の 15:30 は日本時間の翌日になる', () => {
+    expect(todayISO(new Date('2026-12-10T15:30:00Z'))).toBe('2026-12-11');
+  });
+
+  it('日本時間の 00:00 直前はまだ前日', () => {
+    expect(todayISO(new Date('2026-12-10T14:59:59Z'))).toBe('2026-12-10');
   });
 });
 

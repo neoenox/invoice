@@ -4,6 +4,8 @@ import type { InvoiceSummary } from '../../shared/types';
 import { api } from '../api';
 import { downloadBlob } from '../download';
 
+const PAGE_SIZE = 50;
+
 export function InvoiceListPage({ go }: { go: (hash: string) => void }) {
   const [rows, setRows] = useState<InvoiceSummary[]>([]);
   const [query, setQuery] = useState('');
@@ -12,15 +14,25 @@ export function InvoiceListPage({ go }: { go: (hash: string) => void }) {
   const [message, setMessage] = useState('');
   const [loading, setLoading] = useState(true);
   const [exporting, setExporting] = useState(false);
+  const [offset, setOffset] = useState(0);
+  const [total, setTotal] = useState(0);
+  const [reload, setReload] = useState(0);
+
+  // 検索・絞り込みが変わったら先頭ページに戻す。
+  useEffect(() => {
+    setOffset(0);
+    setLoading(true);
+  }, [query, status]);
 
   useEffect(() => {
     let cancelled = false;
     const timer = setTimeout(() => {
       api
-        .listInvoices(query.trim(), status)
-        .then((data) => {
+        .listInvoices(query.trim(), status, { limit: PAGE_SIZE, offset })
+        .then(({ rows: data, total }) => {
           if (!cancelled) {
             setRows(data);
+            setTotal(total);
             setError('');
           }
         })
@@ -31,7 +43,7 @@ export function InvoiceListPage({ go }: { go: (hash: string) => void }) {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [query, status]);
+  }, [query, status, offset, reload]);
 
   const duplicate = async (id: number) => {
     try {
@@ -46,9 +58,14 @@ export function InvoiceListPage({ go }: { go: (hash: string) => void }) {
     if (!window.confirm(`請求書 ${row.number}（${row.customer_name || '宛名なし'}）を削除しますか？`)) return;
     try {
       await api.deleteInvoice(row.id);
-      setRows((current) => current.filter((item) => item.id !== row.id));
       setError('');
       setMessage(`${row.number} を削除しました`);
+      // 今のページが空になったら、前のページへ戻す。
+      if (rows.length <= 1 && offset > 0) {
+        setOffset((current) => Math.max(0, current - PAGE_SIZE));
+      } else {
+        setReload((current) => current + 1);
+      }
     } catch (cause) {
       setError((cause as Error).message);
     }
@@ -110,7 +127,7 @@ export function InvoiceListPage({ go }: { go: (hash: string) => void }) {
         <div>
           <h1>請求書</h1>
           <p className="muted">
-            {rows.length} 件{hasFilter ? '（絞り込み中）' : ''}
+            {total} 件{hasFilter ? '（絞り込み中）' : ''}{total > PAGE_SIZE ? `（${offset + 1}〜${Math.min(offset + rows.length, total)} 件を表示）` : ''}
           </p>
         </div>
         <div className="head-actions">
@@ -251,6 +268,30 @@ export function InvoiceListPage({ go }: { go: (hash: string) => void }) {
         </tbody>
       </table>
       </div>
+      )}
+
+      {total > PAGE_SIZE && (
+        <nav className="pager" aria-label="ページ送り">
+          <button
+            type="button"
+            className="btn btn-small"
+            disabled={offset === 0}
+            onClick={() => setOffset((current) => Math.max(0, current - PAGE_SIZE))}
+          >
+            前へ
+          </button>
+          <span className="muted">
+            {Math.floor(offset / PAGE_SIZE) + 1} / {Math.ceil(total / PAGE_SIZE)} ページ
+          </span>
+          <button
+            type="button"
+            className="btn btn-small"
+            disabled={offset + PAGE_SIZE >= total}
+            onClick={() => setOffset((current) => current + PAGE_SIZE)}
+          >
+            次へ
+          </button>
+        </nav>
       )}
     </div>
   );
