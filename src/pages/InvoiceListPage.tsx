@@ -9,6 +9,7 @@ export function InvoiceListPage({ go }: { go: (hash: string) => void }) {
   const [query, setQuery] = useState('');
   const [status, setStatus] = useState('');
   const [error, setError] = useState('');
+  const [message, setMessage] = useState('');
   const [loading, setLoading] = useState(true);
   const [exporting, setExporting] = useState(false);
 
@@ -46,6 +47,8 @@ export function InvoiceListPage({ go }: { go: (hash: string) => void }) {
     try {
       await api.deleteInvoice(row.id);
       setRows((current) => current.filter((item) => item.id !== row.id));
+      setError('');
+      setMessage(`${row.number} を削除しました`);
     } catch (cause) {
       setError((cause as Error).message);
     }
@@ -147,6 +150,7 @@ export function InvoiceListPage({ go }: { go: (hash: string) => void }) {
       </div>
 
       {error && <p className="error">{error}</p>}
+      {message && <p className="ok">{message}</p>}
 
       {!rows.length && !loading && (
         <div className="card">

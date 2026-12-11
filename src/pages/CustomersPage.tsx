@@ -96,6 +96,8 @@ export function CustomersPage() {
   const toggleArchive = async (customer: Customer) => {
     try {
       await api.updateCustomer(customer.id, { is_archived: customer.is_archived ? 0 : 1 });
+      setError('');
+      setMessage(customer.is_archived ? '復帰しました' : 'アーカイブしました');
       load();
     } catch (cause) {
       setError((cause as Error).message);

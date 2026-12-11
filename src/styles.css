@@ -852,6 +852,11 @@ button.back {
   font-size: 16px;
 }
 
+/* 発行完了などの通知（保存状態とは別に、操作の結果を残す）。 */
+.editor-notice {
+  margin: 8px 16px 0;
+}
+
 /* ---------- プレビュー ---------- */
 .preview-pane {
   overflow: auto;
