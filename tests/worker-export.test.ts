@@ -4,7 +4,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { D1Database } from '@cloudflare/workers-types';
 import type { Context } from 'hono';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Invoice, InvoiceInput } from '../shared/types';
 import type { Env } from '../worker/env';
 import { sessionCookie } from '../worker/gate';
@@ -74,6 +74,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   db.close();
   fs.rmSync(dir, { recursive: true, force: true });
 });
@@ -180,6 +181,20 @@ describe('GET /api/invoices/export.xlsx', () => {
     expect(response.status).toBe(200);
     expect(response.headers.get('Content-Type')).toBe('text/csv; charset=utf-8');
     expect(await response.text()).toContain('株式会社テスト');
+  });
+
+  it('ファイル名の日付は日本時間で決める（UTC が前日でも）', async () => {
+    // 2026-12-10 15:30 UTC = 2026-12-11 00:30 JST。Workers は UTC で動く。
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-10T15:30:00Z'));
+
+    const csv = await call('GET', '/api/invoices/export');
+    expect(csv.status).toBe(200);
+    expect(csv.headers.get('Content-Disposition')).toContain('filename="invoices-20261211.csv"');
+
+    const xlsx = await call('GET', '/api/invoices/export.xlsx');
+    expect(xlsx.status).toBe(200);
+    expect(xlsx.headers.get('Content-Disposition')).toContain('filename="invoices-20261211.xlsx"');
   });
 });
 

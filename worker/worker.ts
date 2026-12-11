@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import type { Context } from 'hono';
-import { formatQuantity, todayISO } from '../shared/calc';
+import { formatQuantity, todayISOJst } from '../shared/calc';
 import { csvCell } from '../shared/csv';
 import { invoiceXlsxSpec } from '../shared/invoice-xlsx';
 import type { Settings } from '../shared/types';
@@ -726,7 +726,8 @@ app.get('/api/invoices/export', async (c) => {
 
   // Excel が UTF-8 と判別できるよう BOM を付け、改行は CRLF にする。
   const body = `\uFEFF${lines.join('\r\n')}\r\n`;
-  const stamp = todayISO().replace(/-/g, '');
+  // Workers は UTC で動くので、ファイル名の日付も日本時間で決める。
+  const stamp = todayISOJst().replace(/-/g, '');
   return new Response(body, {
     headers: {
       'Content-Type': 'text/csv; charset=utf-8',
@@ -768,7 +769,7 @@ app.get('/api/invoices/export.xlsx', async (c) => {
   }
 
   const body = createXlsx(rows, '請求書一覧');
-  const stamp = todayISO().replace(/-/g, '');
+  const stamp = todayISOJst().replace(/-/g, '');
   return new Response(body, {
     headers: {
       'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',

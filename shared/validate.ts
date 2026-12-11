@@ -1,4 +1,4 @@
-import { monthEnd, todayISO } from './calc';
+import { monthEnd, todayISOJst } from './calc';
 import { HONORIFICS, type CustomerSnapshot, type InvoiceInput, type InvoiceLine } from './types';
 
 /**
@@ -177,7 +177,8 @@ export function normalizeLines(raw: unknown): InvoiceLine[] {
 
 export function normalizeInvoice(raw: unknown): InvoiceInput {
   const source = (raw ?? {}) as Record<string, unknown>;
-  const issueDate = isoDate(source.issue_date, todayISO());
+  // 発行日をクライアントが送らないときは日本時間の今日を使う（Worker は UTC で動く）。
+  const issueDate = isoDate(source.issue_date, todayISOJst());
   return {
     number: str(source.number, 40).trim(),
     issue_date: issueDate,
