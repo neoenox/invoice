@@ -1057,7 +1057,6 @@ button.back {
     background: #46586c;
   }
 
-  /* 入力とプレビューを切り替えて1画面に収める */
   .app {
     min-height: 100dvh;
   }
@@ -1079,24 +1078,6 @@ button.back {
     overflow: hidden;
   }
 
-  .editor-body {
-    flex: 1;
-    min-height: 0;
-    display: block;
-    overflow: hidden;
-  }
-
-  .editor-form {
-    height: 100%;
-    overflow: auto;
-    padding: 14px 14px 24px;
-  }
-
-  .editor-preview {
-    height: 100%;
-    overflow: hidden;
-  }
-
   .editor-form,
   .editor-preview,
   .preview-pane,
@@ -1109,7 +1090,41 @@ button.back {
     padding: 12px;
   }
 
-  .editor-body.pane-form .editor-preview,
+  /* 入力中もプレビューを上に小さく併記する（プレビュータブで全画面） */
+  .editor-body {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+  }
+
+  .editor-form {
+    height: auto;
+    overflow: visible;
+    padding: 14px 14px 24px;
+  }
+
+  .editor-preview {
+    height: 100%;
+    overflow: hidden;
+  }
+
+  /* 入力タブ: プレビューをフォームの上に固定して、入力中も見えるようにする。 */
+  .editor-body.pane-form .editor-preview {
+    display: block;
+    order: -1;
+    flex: none;
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    height: 38vh;
+    overflow: auto;
+    background: var(--bg);
+    border-bottom: 1px solid var(--line);
+  }
+
+  /* プレビュータブ: プレビューだけを全画面に。 */
   .editor-body.pane-preview .editor-form {
     display: none;
   }

@@ -417,6 +417,37 @@ describe('キーボードと読み上げ（実ブラウザ）', () => {
     await page.close();
   }, 60_000);
 
+  it('スマホでも入力中にプレビューが上に併記される', async () => {
+    const page = await openMobile(`#/invoices/${draftId}`);
+    await page.waitForSelector('#panel-form', { timeout: 15_000 });
+    await page.waitForSelector('#panel-preview iframe', { timeout: 15_000 });
+
+    const preview = await page.$eval('#panel-preview', (element) => {
+      const style = getComputedStyle(element);
+      return {
+        display: style.display,
+        position: style.position,
+        height: element.getBoundingClientRect().height,
+      };
+    });
+    expect(preview.display).not.toBe('none');
+    expect(preview.position).toBe('sticky');
+    expect(preview.height).toBeGreaterThan(100);
+
+    // プレビューはフォームの上に置く（入力中も見える）。
+    const tops = await page.evaluate(() => ({
+      preview: document.getElementById('panel-preview')!.getBoundingClientRect().top,
+      form: document.getElementById('panel-form')!.getBoundingClientRect().top,
+    }));
+    expect(tops.preview).toBeLessThan(tops.form);
+
+    // プレビュータブに切り替えると、従来どおりフォームは隠れる。
+    await page.click('#tab-preview');
+    await page.waitForFunction(() => getComputedStyle(document.getElementById('panel-form')!).display === 'none');
+
+    await page.close();
+  }, 60_000);
+
   it('発行前ダイアログはフォーカスを閉じ込め、閉じると元のボタンに戻る', async () => {
     const page = await open(`#/invoices/${draftId}`);
     const pdfButton = await page.waitForSelector('.editor-topbar button.btn-primary', { timeout: 15_000 });
