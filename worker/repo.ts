@@ -1,5 +1,5 @@
 import type { D1Database } from '@cloudflare/workers-types';
-import { computeTotals, monthEnd, nextInvoiceNumber, todayISO } from '../shared/calc';
+import { computeTotals, monthEnd, nextInvoiceNumber, todayISOJst } from '../shared/calc';
 import type {
   Customer,
   CustomerSnapshot,
@@ -92,6 +92,16 @@ export async function updateSettings(
   patch: Partial<Settings>,
   actor?: string | null,
 ): Promise<Settings> {
+  // 監査ログを書くので、読み取りから INSERT までをリースの中で行う（issue #42）。
+  return withAuditLease(db, owner, () => applySettings(db, owner, patch, actor));
+}
+
+async function applySettings(
+  db: D1Database,
+  owner: number,
+  patch: Partial<Settings>,
+  actor?: string | null,
+): Promise<Settings> {
   const before = await getSettings(db, owner);
   await db.prepare('INSERT OR IGNORE INTO user_settings (user_id) VALUES (?)').bind(owner).run();
   // 未指定の項目は COALESCE で現在値を保つ（動的に SET 句を組み立てない）。
@@ -148,6 +158,15 @@ export async function createCustomer(
   input: CustomerSnapshot,
   actor?: string | null,
 ): Promise<Customer> {
+  return withAuditLease(db, owner, () => insertCustomer(db, owner, input, actor));
+}
+
+async function insertCustomer(
+  db: D1Database,
+  owner: number,
+  input: CustomerSnapshot,
+  actor?: string | null,
+): Promise<Customer> {
   const result = await db
     .prepare(
       `INSERT INTO customers (owner_id, name, department, honorific, postal_code, address, email, created_at)
@@ -175,6 +194,16 @@ export async function createCustomer(
 }
 
 export async function updateCustomer(
+  db: D1Database,
+  owner: number,
+  id: number,
+  patch: Partial<Customer>,
+  actor?: string | null,
+): Promise<Customer | null> {
+  return withAuditLease(db, owner, () => patchCustomer(db, owner, id, patch, actor));
+}
+
+async function patchCustomer(
   db: D1Database,
   owner: number,
   id: number,
@@ -235,6 +264,15 @@ export async function createItem(
   input: Omit<Item, 'id' | 'is_archived' | 'created_at'>,
   actor?: string | null,
 ): Promise<Item> {
+  return withAuditLease(db, owner, () => insertItem(db, owner, input, actor));
+}
+
+async function insertItem(
+  db: D1Database,
+  owner: number,
+  input: Omit<Item, 'id' | 'is_archived' | 'created_at'>,
+  actor?: string | null,
+): Promise<Item> {
   const result = await db
     .prepare(
       'INSERT INTO items (owner_id, name, unit, unit_price, tax_rate, created_at) VALUES (?, ?, ?, ?, ?, ?)',
@@ -252,6 +290,16 @@ export async function createItem(
 }
 
 export async function updateItem(
+  db: D1Database,
+  owner: number,
+  id: number,
+  patch: Partial<Item>,
+  actor?: string | null,
+): Promise<Item | null> {
+  return withAuditLease(db, owner, () => patchItem(db, owner, id, patch, actor));
+}
+
+async function patchItem(
   db: D1Database,
   owner: number,
   id: number,
@@ -446,8 +494,9 @@ interface AuditStatementOptions {
  *
  * 行ごとに `hash = sha256(prev_hash + 内容)` を持たせ、同じユーザーの前の行と鎖でつなぐ。
  * 途中の行を書き換えると以降のハッシュが合わなくなる（`verifyAuditChain`）。
- * 並行保存では同じ prev_hash を読むことがあるため、`(owner_id, prev_hash)` の UNIQUE で
- * 監査リース（`withAuditLease`）で直列化する（issue #42）。
+ * 並行保存では同じ prev_hash を読むことがあるため、監査リース（`withAuditLease`）で
+ * read+write を所有者単位に直列化する（issue #42）。監査を書く関数はすべて
+ * このリースの中で呼ぶこと。
  *
  * `guard` を渡すと、条件が真のときだけ INSERT する（同じ batch の更新が効いたかに連動させる）。
  * `options.entityIdSql` を渡すと entity_id / invoice_id を SQL 式で埋める（issue #68）。
@@ -717,7 +766,7 @@ export class InvoiceNumberConflictError extends Error {
 export async function createInvoice(
   db: D1Database,
   owner: number,
-  issueDate = todayISO(),
+  issueDate = todayISOJst(),
   actor?: string | null,
 ): Promise<Invoice> {
   const settings = await getSettings(db, owner);
@@ -910,7 +959,7 @@ export async function duplicateInvoice(
 ): Promise<Invoice | null> {
   const source = await getInvoice(db, owner, id);
   if (!source) return null;
-  const issueDate = todayISO();
+  const issueDate = todayISOJst();
   const dueDate = monthEnd(issueDate, 1);
   const now = new Date().toISOString();
 

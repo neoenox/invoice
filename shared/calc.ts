@@ -76,6 +76,15 @@ export function todayISO(now = new Date()): string {
   return `${y}-${m}-${d}`;
 }
 
+/** 日本時間（UTC+9）の今日。Cloudflare Workers は UTC で動くので、日付は明示的に JST で決める。 */
+export function todayISOJst(now = new Date()): string {
+  const shifted = new Date(now.getTime() + 9 * 60 * 60 * 1000);
+  const y = shifted.getUTCFullYear();
+  const m = String(shifted.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(shifted.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
 /** 指定日から monthOffset か月後の月末日を ISO 日付で返す。 */
 export function monthEnd(isoDate: string, monthOffset: number): string {
   const match = /^(\d{4})-(\d{2})-\d{2}$/.exec(isoDate);
