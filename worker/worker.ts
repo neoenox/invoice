@@ -661,16 +661,19 @@ app.put('/api/items/:id', async (c) => {
   return c.json(updated);
 });
 
-app.get('/api/invoices', async (c) =>
-  c.json(
-    await repo.listInvoices(
-      c.env.DB,
-      (await accountUserId(c))!,
-      str(c.req.query('q'), 100),
-      str(c.req.query('status'), 10),
-    ),
-  ),
-);
+app.get('/api/invoices', async (c) => {
+  const owner = (await accountUserId(c))!;
+  const query = str(c.req.query('q'), 100);
+  const status = str(c.req.query('status'), 10);
+  const limit = Math.min(100, Math.max(0, int(c.req.query('limit'), 0)));
+  const offset = Math.max(0, int(c.req.query('offset'), 0));
+  const rows = await repo.listInvoices(c.env.DB, owner, query, status, { limit, offset });
+  if (limit) {
+    const total = await repo.countInvoices(c.env.DB, owner, query, status);
+    c.header('X-Total-Count', String(total));
+  }
+  return c.json(rows);
+});
 
 app.post('/api/invoices', async (c) => {
   try {

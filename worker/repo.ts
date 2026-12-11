@@ -1093,6 +1093,7 @@ export async function listInvoices(
   owner: number,
   query: string,
   status: string,
+  options: { limit?: number; offset?: number } = {},
 ): Promise<InvoiceSummary[]> {
   const where: string[] = ['i.owner_id = ?'];
   const params: (string | number)[] = [owner];
@@ -1106,15 +1107,47 @@ export async function listInvoices(
     params.push(status);
   }
 
-  const sql = `SELECT i.id, i.number, i.issue_date, i.due_date, i.status, i.customer_json,
+  const columns = `i.id, i.number, i.issue_date, i.due_date, i.status, i.customer_json,
                       l.id AS line_id, l.item_id, l.name AS line_name, l.quantity_milli, l.unit,
-                      l.unit_price, l.tax_rate, l.tax_category
-               FROM invoices i
-               LEFT JOIN invoice_lines l ON l.invoice_id = i.id
-               WHERE ${where.join(' AND ')}
-               ORDER BY i.issue_date DESC, i.id DESC, l.position, l.id`;
+                      l.unit_price, l.tax_rate, l.tax_category`;
+  const filter = where.join(' AND ');
+  const orderSql = 'ORDER BY i.issue_date DESC, i.id DESC, l.position, l.id';
+  const limit = Math.min(100, Math.max(0, options.limit ?? 0));
+  const offset = Math.max(0, options.offset ?? 0);
 
-  const joined = rows<SummaryRow>(await db.prepare(sql).bind(...params).all());
+  // ページ送りのときは、先に請求書だけを絞って明細の JOIN を軽くする。
+  let joined: SummaryRow[];
+  if (!limit) {
+    joined = rows<SummaryRow>(
+      await db
+        .prepare(
+          `SELECT ${columns} FROM invoices i LEFT JOIN invoice_lines l ON l.invoice_id = i.id
+           WHERE ${filter} ${orderSql}`,
+        )
+        .bind(...params)
+        .all(),
+    );
+  } else {
+    const ids = rows<{ id: number }>(
+      await db
+        .prepare(
+          `SELECT i.id FROM invoices i WHERE ${filter} ORDER BY i.issue_date DESC, i.id DESC LIMIT ? OFFSET ?`,
+        )
+        .bind(...params, limit, offset)
+        .all(),
+    ).map((row) => row.id);
+    if (ids.length === 0) return [];
+    const placeholders = ids.map(() => '?').join(',');
+    joined = rows<SummaryRow>(
+      await db
+        .prepare(
+          `SELECT ${columns} FROM invoices i LEFT JOIN invoice_lines l ON l.invoice_id = i.id
+           WHERE i.id IN (${placeholders}) ${orderSql}`,
+        )
+        .bind(...ids)
+        .all(),
+    );
+  }
 
   const order: number[] = [];
   const headers = new Map<number, SummaryRow>();
@@ -1158,6 +1191,31 @@ export async function listInvoices(
       total: computeTotals(lines).total,
     };
   });
+}
+
+/** 一覧の総件数（ページ送りの表示に使う）。絞り込み条件は `listInvoices` と同じ。 */
+export async function countInvoices(
+  db: D1Database,
+  owner: number,
+  query: string,
+  status: string,
+): Promise<number> {
+  const where: string[] = ['owner_id = ?'];
+  const params: (string | number)[] = [owner];
+  if (query) {
+    const pattern = `%${escapeLike(query)}%`;
+    where.push("(number LIKE ? ESCAPE '\\' OR customer_json LIKE ? ESCAPE '\\')");
+    params.push(pattern, pattern);
+  }
+  if (status) {
+    where.push('status = ?');
+    params.push(status);
+  }
+  const row = await db
+    .prepare(`SELECT COUNT(*) AS n FROM invoices WHERE ${where.join(' AND ')}`)
+    .bind(...params)
+    .first<{ n: number }>();
+  return row?.n ?? 0;
 }
 
 export interface ExportRow {

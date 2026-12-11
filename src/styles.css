@@ -946,6 +946,15 @@ button.back {
 }
 
 
+/* 一覧のページ送り */
+.pager {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  margin-top: 16px;
+}
+
 /* ================= レスポンシブ ================= */
 
 /* 表はどの幅でもはみ出さず横スクロールで見せる */

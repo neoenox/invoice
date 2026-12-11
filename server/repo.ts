@@ -338,6 +338,25 @@ export function deleteInvoice(db: DatabaseSync, id: number): boolean {
   return result.changes > 0;
 }
 
+/** 一覧の総件数（ページ送りの表示に使う）。絞り込み条件は `listInvoices` と同じ。 */
+export function countInvoices(db: DatabaseSync, query: string, status: string): number {
+  const where: string[] = [];
+  const params: string[] = [];
+  if (query) {
+    const pattern = `%${query.replace(/[\\%_]/g, (char) => `\\${char}`)}%`;
+    where.push("(number LIKE ? ESCAPE '\\' OR customer_json LIKE ? ESCAPE '\\')");
+    params.push(pattern, pattern);
+  }
+  if (status) {
+    where.push('status = ?');
+    params.push(status);
+  }
+  const row = db
+    .prepare(`SELECT COUNT(*) AS n FROM invoices ${where.length ? `WHERE ${where.join(' AND ')}` : ''}`)
+    .get(...params) as unknown as { n: number } | undefined;
+  return row?.n ?? 0;
+}
+
 /**
  * PDF を発行済みとして保存する。以降の再出力はこの PDF をそのまま返す。
  * 発行済みを上書きしない（普通は status が draft のときだけ効く）。
@@ -357,9 +376,14 @@ export function getIssuedPdf(db: DatabaseSync, id: number): Uint8Array | null {
   return row?.issued_pdf ?? null;
 }
 
-export function listInvoices(db: DatabaseSync, query: string, status: string): InvoiceSummary[] {
+export function listInvoices(
+  db: DatabaseSync,
+  query: string,
+  status: string,
+  options: { limit?: number; offset?: number } = {},
+): InvoiceSummary[] {
   const where: string[] = [];
-  const params: string[] = [];
+  const params: (string | number)[] = [];
   if (query) {
     // % と _ は LIKE のワイルドカード。記号を含む検索語が全件一致にならないようエスケープする。
     const pattern = `%${query.replace(/[\\%_]/g, (char) => `\\${char}`)}%`;
@@ -370,8 +394,12 @@ export function listInvoices(db: DatabaseSync, query: string, status: string): I
     where.push('status = ?');
     params.push(status);
   }
-  const sql = `SELECT * FROM invoices ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY issue_date DESC, id DESC`;
-  const rows = db.prepare(sql).all(...params) as unknown as InvoiceRow[];
+  const limit = Math.min(100, Math.max(0, options.limit ?? 0));
+  const offset = Math.max(0, options.offset ?? 0);
+  const sql = `SELECT * FROM invoices ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY issue_date DESC, id DESC${limit ? ' LIMIT ? OFFSET ?' : ''}`;
+  const rows = db
+    .prepare(sql)
+    .all(...params, ...(limit ? [limit, offset] : [])) as unknown as InvoiceRow[];
   if (rows.length === 0) return [];
 
   const placeholders = rows.map(() => '?').join(',');

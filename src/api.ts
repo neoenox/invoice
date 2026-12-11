@@ -133,12 +133,34 @@ export const api = {
   updateItem: (id: number, body: Partial<Item>) =>
     request<Item>(`/api/items/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
 
-  listInvoices: (query: string, status: string) => {
+  listInvoices: async (
+    query: string,
+    status: string,
+    page?: { limit: number; offset: number },
+  ): Promise<{ rows: InvoiceSummary[]; total: number }> => {
     const params = new URLSearchParams();
     if (query) params.set('q', query);
     if (status) params.set('status', status);
+    if (page) {
+      params.set('limit', String(page.limit));
+      params.set('offset', String(page.offset));
+    }
     const suffix = params.toString();
-    return request<InvoiceSummary[]>(`/api/invoices${suffix ? `?${suffix}` : ''}`);
+    const response = await fetch(`/api/invoices${suffix ? `?${suffix}` : ''}`);
+    if (!response.ok) {
+      let message = `${response.status} ${response.statusText}`;
+      try {
+        const body = (await response.json()) as { error?: string };
+        if (body?.error) message = body.error;
+      } catch {
+        /* JSON でない場合はステータスのまま */
+      }
+      if (response.status === 401) window.dispatchEvent(new Event('invoice:unauthorized'));
+      throw new ApiError(message, response.status);
+    }
+    const rows = (await response.json()) as InvoiceSummary[];
+    const total = Number(response.headers.get('X-Total-Count') ?? rows.length);
+    return { rows, total };
   },
   createInvoice: () => request<Invoice>('/api/invoices', { method: 'POST' }),
   getInvoice: (id: number) => request<Invoice>(`/api/invoices/${id}`),

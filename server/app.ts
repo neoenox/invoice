@@ -28,6 +28,7 @@ import { renderPdf } from './pdf';
 import {
   InvoiceLockedError,
   createCustomer,
+  countInvoices,
   createInvoice,
   createItem,
   deleteInvoice,
@@ -197,7 +198,15 @@ export function createApp(dataDir: string): AppContext {
   });
 
   app.get('/api/invoices', (req, res) => {
-    res.json(listInvoices(db, str(req.query.q, 100), str(req.query.status, 10)));
+    const query = str(req.query.q, 100);
+    const status = str(req.query.status, 10);
+    const limit = Math.min(100, Math.max(0, int(req.query.limit, 0)));
+    const offset = Math.max(0, int(req.query.offset, 0));
+    const rows = listInvoices(db, query, status, { limit, offset });
+    if (limit) {
+      res.setHeader('X-Total-Count', String(countInvoices(db, query, status)));
+    }
+    res.json(rows);
   });
 
   app.post('/api/invoices', (_req, res) => {

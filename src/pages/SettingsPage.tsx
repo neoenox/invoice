@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { Settings } from '../../shared/types';
 import { api } from '../api';
+import { registerUnsavedCheck } from '../unsaved';
 
 type EditableKey = 'company_name' | 'address' | 'tel' | 'email' | 'registration_no' | 'bank_info' | 'default_note';
 
@@ -36,6 +37,31 @@ export function SettingsPage() {
       })
       .catch((cause: Error) => setError(cause.message));
   }, []);
+
+  /** 画像の選択・削除も保存対象なので未保存判定に含める。 */
+  const dirty =
+    settings !== null &&
+    original !== null &&
+    (logoData !== null ||
+      hankoData !== null ||
+      logoCleared ||
+      hankoCleared ||
+      EDITABLE_KEYS.some((key) => settings[key] !== original[key]));
+
+  useEffect(() => {
+    registerUnsavedCheck(() => dirty);
+    return () => registerUnsavedCheck(null);
+  }, [dirty]);
+
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [dirty]);
 
   if (!settings) {
     return (
@@ -110,14 +136,6 @@ export function SettingsPage() {
     }
   };
 
-  /** 画像の選択・削除も保存対象なので未保存判定に含める。 */
-  const dirty =
-    original !== null &&
-    (logoData !== null ||
-      hankoData !== null ||
-      logoCleared ||
-      hankoCleared ||
-      EDITABLE_KEYS.some((key) => settings[key] !== original[key]));
   const saveDisabled = !dirty || saving;
 
   const logoSrc = logoData ?? (!logoCleared && settings.logo_file ? `/assets/${settings.logo_file}` : null);
