@@ -875,6 +875,10 @@ app.post('/api/invoices/:id/pdf', async (c) => {
   }
 
   const settings = await repo.getSettings(c.env.DB, owner);
+  // 発行元の会社名が空だと帳票が発行元なしになる。設定画面の必須表示に合わせて拒否する。
+  if (!settings.company_name.trim()) {
+    return c.json({ error: '設定で発行元の会社名を入力してください' }, 400);
+  }
   const [logoUrl, hankoUrl] = await Promise.all([
     settings.logo_file ? imageDataUrl(c.env, owner, settings.logo_file) : Promise.resolve(null),
     settings.hanko_file ? imageDataUrl(c.env, owner, settings.hanko_file) : Promise.resolve(null),

@@ -79,6 +79,8 @@ beforeEach(async () => {
   const owner = (await createFirstAdmin(database, PASSWORD_PEPPER, 'admin@example.com', PASSWORD))!;
   const context = { env: { SESSION_SECRET } } as unknown as Context<{ Bindings: Env }>;
   cookie = (await sessionCookie(context, owner)).split(';')[0] ?? '';
+  // 発行元の会社名を設定しておく（発行条件）。
+  await request('/api/settings', { method: 'PUT', body: JSON.stringify({ company_name: 'テスト事務所' }) });
 });
 
 afterEach(() => {
@@ -194,6 +196,15 @@ describe('発行時のスナップショット', () => {
       action: string;
     }[];
     expect(actions.filter((row) => row.action === 'issue').length).toBe(2);
+  });
+
+  it('発行元の会社名が空なら発行しない', async () => {
+    db.prepare("UPDATE user_settings SET company_name = '' WHERE user_id = 1").run();
+    const invoice = await readyInvoice();
+    const response = await request(`/api/invoices/${invoice.id}/pdf`, { method: 'POST' });
+    expect(response.status).toBe(400);
+    expect(((await response.json()) as { error: string }).error).toContain('会社名');
+    expect(renderState.count).toBe(0);
   });
 
   it('宛名が空なら発行しない', async () => {

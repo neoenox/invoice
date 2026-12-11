@@ -86,6 +86,8 @@ beforeEach(async () => {
   const owner = (await createFirstAdmin(database, PASSWORD_PEPPER, 'admin@example.com', PASSWORD))!;
   const context = { env: { SESSION_SECRET } } as unknown as Context<{ Bindings: Env }>;
   cookie = (await sessionCookie(context, owner)).split(';')[0] ?? '';
+  // 発行元の会社名を設定しておく（発行条件）。
+  await request('/api/settings', { method: 'PUT', body: JSON.stringify({ company_name: 'テスト事務所' }) });
 });
 
 afterEach(() => {

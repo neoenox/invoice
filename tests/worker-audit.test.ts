@@ -212,3 +212,31 @@ describe('閲覧と CSV 出力', () => {
     expect(text).toContain('admin@example.com');
   });
 });
+
+describe('data and audit atomicity', () => {
+  it('監査ログを書けないときは設定・顧客の変更も残らない', async () => {
+    // 監査 INSERT を失敗させて「変更だけ残る」不整合を再現する。
+    db.exec("CREATE TRIGGER fail_audit BEFORE INSERT ON audit_log BEGIN SELECT RAISE(ABORT, 'audit down'); END;");
+
+    expect(
+      (await request('/api/settings', adminCookie, { method: 'PUT', body: JSON.stringify({ company_name: '事務所' }) })).status,
+    ).toBe(500);
+    expect(
+      (await request('/api/customers', adminCookie, { method: 'POST', body: JSON.stringify({ name: '顧客A' }) })).status,
+    ).toBe(500);
+
+    const settings = db.prepare('SELECT company_name FROM user_settings WHERE user_id = ?').get(adminId) as unknown as
+      | { company_name: string }
+      | undefined;
+    expect(settings?.company_name ?? '').toBe('');
+    const customers = db.prepare('SELECT COUNT(*) AS count FROM customers').get() as unknown as { count: number };
+    expect(Number(customers.count)).toBe(0);
+
+    db.exec('DROP TRIGGER fail_audit');
+    // 直れば普通に保存でき、鎖も壊れていない。
+    expect(
+      (await request('/api/settings', adminCookie, { method: 'PUT', body: JSON.stringify({ company_name: '事務所' }) })).status,
+    ).toBe(200);
+    expect(await verifyAuditChain(database, adminId)).toBeNull();
+  });
+});

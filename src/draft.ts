@@ -1,4 +1,5 @@
 import { computeTotals, formatQuantity, parseQuantity } from '../shared/calc';
+import { MAX_LINES } from '../shared/validate';
 import type { CustomerSnapshot, Invoice, InvoiceInput } from '../shared/types';
 
 export interface DraftLine {
@@ -77,6 +78,42 @@ export function toPayload(draft: Draft): InvoiceInput {
       tax_category: line.tax_rate === 0 ? line.tax_category : '',
     })),
   };
+}
+
+/** 保存の結果。'stale' は「保存中に編集された」ので、その内容は最新ではない。 */
+export type SaveResult = 'saved' | 'stale' | 'failed';
+
+/**
+ * 最新の入力が保存されるまで保存する。
+ * 保存中に入力が変わると 'stale' が返るので、最新の内容で保存し直す。
+ * 編集が続いて追いつかないときは 'stale' を返して諦める（古い内容で PDF を出さない）。
+ */
+export async function saveUntilCurrent(
+  latest: () => Draft | null,
+  save: (draft: Draft) => Promise<SaveResult>,
+  attempts = 3,
+): Promise<SaveResult> {
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    const current = latest();
+    if (!current) return 'failed';
+    const result = await save(current);
+    if (result !== 'stale') return result;
+  }
+  return 'stale';
+}
+
+/**
+ * 指定した行をすぐ下に複製する。上限（300行）に達していたら何もしない。
+ * 以前は「行を追加」にだけ上限があり、複製を繰り返すと 300 行を超えて
+ * 保存・PDF・Excel が 400 で失敗した。
+ */
+export function duplicateLineAt(lines: DraftLine[], index: number, max = MAX_LINES): DraftLine[] {
+  if (lines.length >= max) return lines;
+  const line = lines[index];
+  if (!line) return lines;
+  const next = [...lines];
+  next.splice(index + 1, 0, { ...line, key: crypto.randomUUID() });
+  return next;
 }
 
 /** 数量が数値として読めない行の index（0 始まり）。保存や PDF 出力を止める判定に使う。 */

@@ -1,5 +1,7 @@
+import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { computeTotals, lineAmount, monthEnd, nextInvoiceNumber, todayISO } from '../shared/calc';
+import { invoiceContent } from '../shared/invoice-content';
 import type {
   Customer,
   CustomerSnapshot,
@@ -216,18 +218,42 @@ export function createInvoice(db: DatabaseSync, issueDate = todayISO()): Invoice
   return getInvoice(db, Number(result.lastInsertRowid))!;
 }
 
+/**
+ * 発行済みの請求書を内容変更して保存しようとしたときのエラー。
+ * HTTP への変換（409）は呼び出し側（`server/app.ts`）で行う。
+ */
+export class InvoiceLockedError extends Error {
+  constructor() {
+    super('発行済みの請求書は変更できません。訂正する場合は複製してください。');
+    this.name = 'InvoiceLockedError';
+  }
+}
+
+/**
+ * 請求書を保存する。
+ *
+ * 発行済みは内容を変えられない（同一内容の保存だけ no-op として通す）。
+ * status は保存しない（下書き→発行済みは PDF 発行だけが行う）。
+ * 以前は input.status をそのまま書いていたので、API を直接叩けば
+ * 発行済みを下書きに戻せた。
+ */
 export function saveInvoice(db: DatabaseSync, id: number, input: InvoiceInput): Invoice {
+  const existing = getInvoice(db, id);
+  if (!existing) throw new Error('請求書が見つかりません');
+  if (existing.status === 'issued') {
+    if (invoiceContent(existing) !== invoiceContent(input)) throw new InvoiceLockedError();
+    return existing;
+  }
   const now = new Date().toISOString();
   db.exec('BEGIN');
   try {
     db.prepare(
-      `UPDATE invoices SET number = ?, issue_date = ?, due_date = ?, status = ?, customer_json = ?, note = ?, updated_at = ?
+      `UPDATE invoices SET number = ?, issue_date = ?, due_date = ?, customer_json = ?, note = ?, updated_at = ?
        WHERE id = ?`,
     ).run(
       input.number,
       input.issue_date,
       input.due_date,
-      input.status,
       JSON.stringify(input.customer),
       input.note,
       now,
@@ -313,8 +339,25 @@ export function deleteInvoice(db: DatabaseSync, id: number): boolean {
   return result.changes > 0;
 }
 
-export function setInvoiceStatus(db: DatabaseSync, id: number, status: string): void {
-  db.prepare('UPDATE invoices SET status = ?, updated_at = ? WHERE id = ?').run(status, new Date().toISOString(), id);
+/**
+ * PDF を発行済みとして保存する。以降の再出力はこの PDF をそのまま返す。
+ * 発行済みを上書きしない（普通は status が draft のときだけ効く）。
+ */
+export function markIssuedLocal(db: DatabaseSync, id: number, pdf: Uint8Array): void {
+  const now = new Date().toISOString();
+  const hash = createHash('sha256').update(pdf).digest('hex');
+  db.prepare(
+    `UPDATE invoices SET status = 'issued', issued_pdf = ?, issued_hash = ?, issued_at = ?, updated_at = ?
+     WHERE id = ? AND status = 'draft'`,
+  ).run(pdf, hash, now, now, id);
+}
+
+/** 発行時に保存した PDF。まだ発行していなければ null。 */
+export function getIssuedPdf(db: DatabaseSync, id: number): Uint8Array | null {
+  const row = db.prepare('SELECT issued_pdf FROM invoices WHERE id = ?').get(id) as unknown as
+    | { issued_pdf: Uint8Array | null }
+    | undefined;
+  return row?.issued_pdf ?? null;
 }
 
 export function listInvoices(db: DatabaseSync, query: string, status: string): InvoiceSummary[] {
