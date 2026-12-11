@@ -3,7 +3,7 @@ import type { Server } from 'node:http';
 import type { DatabaseSync } from 'node:sqlite';
 import os from 'node:os';
 import path from 'node:path';
-import puppeteer, { type Browser, type Page } from 'puppeteer-core';
+import puppeteer, { type Browser, type HTTPRequest, type Page } from 'puppeteer-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createApp } from '../server/app';
 import { findChrome } from '../server/pdf';
@@ -94,6 +94,17 @@ async function clickByText(page: Page, selector: string, label: string): Promise
   }
   await element.click();
 }
+
+/** ページの外側で進む状態（保留したリクエストなど）を待つ。 */
+async function waitUntil(check: () => boolean, timeout = 10_000): Promise<void> {
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
+    if (check()) return;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  throw new Error('待っていた条件が満たされませんでした');
+}
+
 
 beforeAll(async () => {
   if (!fs.existsSync(path.resolve('dist/index.html'))) {
@@ -203,6 +214,55 @@ describe('請求書エディタ（実ブラウザ）', () => {
 
     await note.click();
     await note.type('e2e-check');
+    await page.waitForFunction(
+      () => (document.querySelector('.save-state')?.textContent ?? '').startsWith('保存済み'),
+      { timeout: 15_000 },
+    );
+    await page.close();
+  }, 60_000);
+});
+
+describe('保存の競合（実ブラウザ）', () => {
+  it('保存中の編集は「保存済み」にせず、離脱時に警告する', async () => {
+    const page = await browser.newPage();
+    const held: HTTPRequest[] = [];
+    await page.setRequestInterception(true);
+    page.on('request', (request) => {
+      if (request.method() === 'PUT' && /\/api\/invoices\/\d+$/.test(request.url())) {
+        held.push(request);
+        return;
+      }
+      void request.continue();
+    });
+
+    await page.goto(`${base}/#/invoices/${draftId}`, { waitUntil: 'domcontentloaded' });
+    const note = await page.waitForSelector('textarea.input.textarea', { timeout: 15_000 });
+    if (!note) {
+      throw new Error('備考の入力欄が見つかりません');
+    }
+
+    await note.click();
+    await note.type('A');
+    await waitUntil(() => held.length >= 1);
+    await note.type('B');
+
+    // 1回目を解放すると、2回目の保存が始まって保留になる。
+    await held[0]!.continue();
+    await waitUntil(() => held.length >= 2);
+
+    const state = await page.$eval('.save-state', (element) => element.textContent ?? '');
+    expect(state).not.toContain('保存済み');
+
+    let dialogShown = false;
+    page.once('dialog', async (dialog) => {
+      dialogShown = true;
+      await dialog.dismiss();
+    });
+    await page.click('button.back');
+    await waitUntil(() => dialogShown);
+    expect(await page.evaluate(() => location.hash)).toBe(`#/invoices/${draftId}`);
+
+    await held[1]!.continue();
     await page.waitForFunction(
       () => (document.querySelector('.save-state')?.textContent ?? '').startsWith('保存済み'),
       { timeout: 15_000 },
@@ -335,6 +395,38 @@ describe('請求書一覧（実ブラウザ）', () => {
     await clickByText(page, '.empty-state button', '条件を解除');
     await page.waitForSelector('table.table tbody tr', { timeout: 10_000 });
     expect(await page.$eval('#invoice-search', (element) => (element as HTMLInputElement).value)).toBe('');
+    await page.close();
+  }, 60_000);
+
+  it('下書きは一覧から発行できず、編集画面へ移動する', async () => {
+    const page = await open('#/invoices');
+    await page.waitForSelector('table.table tbody tr', { timeout: 15_000 });
+
+    const buttons = await page.evaluate((id) => {
+      const rows = Array.from(document.querySelectorAll('table.table tbody tr'));
+      const draft = rows.find((row) => row.querySelector(`a[href="#/invoices/${id}"]`));
+      const issued = rows.find((row) => (row.textContent ?? '').includes('発行済み'));
+      const texts = (row: Element | undefined) =>
+        row ? Array.from(row.querySelectorAll('td.actions button')).map((button) => button.textContent?.trim() ?? '') : [];
+      return { draft: texts(draft), issued: texts(issued) };
+    }, draftId);
+
+    expect(buttons.draft).toContain('開いて確認');
+    expect(buttons.draft).not.toContain('PDF');
+    expect(buttons.issued).toContain('PDF');
+
+    await page.evaluate((id) => {
+      const rows = Array.from(document.querySelectorAll('table.table tbody tr'));
+      const draft = rows.find((row) => row.querySelector(`a[href="#/invoices/${id}"]`));
+      const button = Array.from(draft?.querySelectorAll('td.actions button') ?? []).find(
+        (element) => element.textContent?.trim() === '開いて確認',
+      );
+      (button as HTMLButtonElement | undefined)?.click();
+    }, draftId);
+
+    await page.waitForFunction((id) => location.hash === `#/invoices/${id}`, { timeout: 15_000 }, draftId);
+    const invoice = (await (await fetch(`${base}/api/invoices/${draftId}`)).json()) as { status: string };
+    expect(invoice.status).toBe('draft');
     await page.close();
   }, 60_000);
 });

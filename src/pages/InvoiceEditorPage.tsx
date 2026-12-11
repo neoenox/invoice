@@ -78,6 +78,11 @@ export function InvoiceEditorPage({ id }: { id: number }) {
   const revisionRef = useRef<number | null>(null);
   /** 自動保存を1本ずつ直列に流す（古い内容が新しい内容を上書きするのを防ぐ）。 */
   const saveQueue = useRef<Promise<unknown>>(Promise.resolve());
+  /**
+   * 入力が変わった回数。保存の完了時に「まだ最新の内容か」を判定する（issue #74）。
+   * 保存中に編集されたら、古い保存の完了で「保存済み」にしてはいけない。
+   */
+  const draftVersionRef = useRef(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -99,14 +104,22 @@ export function InvoiceEditorPage({ id }: { id: number }) {
    * 保存は Promise チェーンで直列化する。多重に呼ばれても同時に走るのは1本だけなので、
    * 先に飛んだ古い保存が後から着地して新しい内容を上書きすることはない。
    * revision は実行時に読む（直前の保存で更新された値を使う）。
+   * 完了時は開始時の版と比べ、古ければ「保存済み」にしない（後続の保存を待つ）。
    */
   const save = useCallback(
     (value: Draft): Promise<boolean> => {
       setSaveState('saving');
+      const version = draftVersionRef.current;
       const run = saveQueue.current.then(async (): Promise<boolean> => {
         try {
           const saved = await api.saveInvoice(id, toPayload(value), revisionRef.current);
           revisionRef.current = saved.revision ?? revisionRef.current;
+          if (version !== draftVersionRef.current) {
+            // 保存中に編集された。この内容はサーバーに残っているが、手元は未保存のまま。
+            // 数量エラーの表示（保存を呼ばない）だけは上書きしない。
+            setSaveState((current) => (current === 'invalid' ? current : 'saving'));
+            return true;
+          }
           setSavedAt(new Date().toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' }));
           setSaveState('saved');
           setUnsaved(false);
@@ -131,6 +144,7 @@ export function InvoiceEditorPage({ id }: { id: number }) {
       skipSave.current = false;
       return;
     }
+    draftVersionRef.current += 1;
     setUnsaved(true);
     // 不正な数量を 0 で上書き保存しないよう、保存を呼ばずにエラー表示へ切り替える。
     const invalid = invalidQuantityLines(draft);
