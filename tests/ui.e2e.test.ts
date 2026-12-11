@@ -395,6 +395,31 @@ describe('スマホ表示（390×844・実ブラウザ）', () => {
 
     await page.close();
   }, 60_000);
+
+  it('請求書一覧はカード表示になり、横スクロールしない', async () => {
+    const page = await openMobile('#/invoices');
+    await page.waitForSelector('.invoice-table tbody tr', { timeout: 15_000 });
+
+    const layout = await page.evaluate(() => {
+      const table = document.querySelector('.invoice-table');
+      const parent = table?.parentElement;
+      const head = table?.querySelector('thead');
+      const row = table?.querySelector('tbody tr');
+      if (!table || !parent || !head || !row) return null;
+      return {
+        noScroll: parent.scrollWidth <= parent.clientWidth + 1,
+        headHidden: getComputedStyle(head).display === 'none',
+        card: getComputedStyle(row).display === 'block',
+      };
+    });
+
+    expect(layout).not.toBeNull();
+    expect(layout!.headHidden).toBe(true);
+    expect(layout!.card).toBe(true);
+    expect(layout!.noScroll).toBe(true);
+
+    await page.close();
+  }, 60_000);
 });
 
 describe('請求書一覧（実ブラウザ）', () => {
