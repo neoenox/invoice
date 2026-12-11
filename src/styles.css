@@ -1608,6 +1608,14 @@ button.back {
 }
 
 /* ---------- 設定の追従保存バー ---------- */
+/* 保存中はフォーム全体を無効化する（保存中の入力を取りこぼさない）。 */
+.settings-form {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+
 .settings-savebar {
   position: sticky;
   bottom: 0;

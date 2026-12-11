@@ -73,6 +73,7 @@ export function ItemsPage() {
 
   /** 入力を捨てて一覧に戻る（狭い画面でフォームから抜ける唯一の道）。 */
   const cancel = () => {
+    if (dirty && !window.confirm('入力中の内容を破棄しますか？')) return;
     setEditingId(null);
     setForm(EMPTY);
     setBaseline(EMPTY);

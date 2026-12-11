@@ -138,6 +138,7 @@ export function SettingsPage() {
       {error && <p className="error">{error}</p>}
       {message && <p className="ok">{message}</p>}
 
+      <fieldset className="settings-form" disabled={saving}>
       <section className="section">
         <h2>発行元</h2>
         <div className="form-row">
@@ -254,6 +255,7 @@ export function SettingsPage() {
           />
         </label>
       </section>
+      </fieldset>
 
       {/* 画面下部からも保存できるようにする（追従バー）。 */}
       <div className="settings-savebar">
