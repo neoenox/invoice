@@ -49,9 +49,7 @@ CREATE TABLE IF NOT EXISTS invoices (
   note TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
-  issued_pdf BLOB,
-  issued_hash TEXT,
-  issued_at TEXT
+  issued_pdf BLOB
 );
 
 CREATE TABLE IF NOT EXISTS invoice_lines (
@@ -98,14 +96,8 @@ function addMissingColumns(db: DatabaseSync): void {
   }
   // 発行時に保存した PDF（再出力で内容が変わらないようにする）。
   const invoiceColumns = db.prepare('PRAGMA table_info(invoices)').all() as { name: string }[];
-  for (const [name, type] of [
-    ['issued_pdf', 'BLOB'],
-    ['issued_hash', 'TEXT'],
-    ['issued_at', 'TEXT'],
-  ] as const) {
-    if (!invoiceColumns.some((entry) => entry.name === name)) {
-      db.exec(`ALTER TABLE invoices ADD COLUMN ${name} ${type}`);
-    }
+  if (!invoiceColumns.some((entry) => entry.name === 'issued_pdf')) {
+    db.exec('ALTER TABLE invoices ADD COLUMN issued_pdf BLOB');
   }
 }
 

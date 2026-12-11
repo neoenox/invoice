@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { computeTotals, lineAmount, monthEnd, nextInvoiceNumber, todayISO } from '../shared/calc';
 import { invoiceContent } from '../shared/invoice-content';
@@ -344,12 +343,10 @@ export function deleteInvoice(db: DatabaseSync, id: number): boolean {
  * 発行済みを上書きしない（普通は status が draft のときだけ効く）。
  */
 export function markIssuedLocal(db: DatabaseSync, id: number, pdf: Uint8Array): void {
-  const now = new Date().toISOString();
-  const hash = createHash('sha256').update(pdf).digest('hex');
   db.prepare(
-    `UPDATE invoices SET status = 'issued', issued_pdf = ?, issued_hash = ?, issued_at = ?, updated_at = ?
+    `UPDATE invoices SET status = 'issued', issued_pdf = ?, updated_at = ?
      WHERE id = ? AND status = 'draft'`,
-  ).run(pdf, hash, now, now, id);
+  ).run(pdf, new Date().toISOString(), id);
 }
 
 /** 発行時に保存した PDF。まだ発行していなければ null。 */

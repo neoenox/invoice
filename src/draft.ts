@@ -91,9 +91,8 @@ export type SaveResult = 'saved' | 'stale' | 'failed';
 export async function saveUntilCurrent(
   latest: () => Draft | null,
   save: (draft: Draft) => Promise<SaveResult>,
-  attempts = 3,
 ): Promise<SaveResult> {
-  for (let attempt = 0; attempt < attempts; attempt += 1) {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
     const current = latest();
     if (!current) return 'failed';
     const result = await save(current);
@@ -107,8 +106,8 @@ export async function saveUntilCurrent(
  * 以前は「行を追加」にだけ上限があり、複製を繰り返すと 300 行を超えて
  * 保存・PDF・Excel が 400 で失敗した。
  */
-export function duplicateLineAt(lines: DraftLine[], index: number, max = MAX_LINES): DraftLine[] {
-  if (lines.length >= max) return lines;
+export function duplicateLineAt(lines: DraftLine[], index: number): DraftLine[] {
+  if (lines.length >= MAX_LINES) return lines;
   const line = lines[index];
   if (!line) return lines;
   const next = [...lines];
