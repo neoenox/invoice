@@ -819,4 +819,107 @@ describe('操作のフィードバック（実ブラウザ）', () => {
     );
     await page.close();
   }, 60_000);
+
+  it('設定画面は未保存の変更があると離脱を確認する', async () => {
+    const page = await open('#/settings');
+    await page.waitForSelector('input.input', { timeout: 15_000 });
+
+    const input = await page.$('input.input');
+    if (!input) throw new Error('設定の入力欄が見つかりません');
+    await input.click();
+    await input.type('未保存テスト');
+
+    let dialogShown = false;
+    page.once('dialog', async (dialog) => {
+      dialogShown = true;
+      await dialog.dismiss();
+    });
+    await page.click('.nav a');
+    await waitUntil(() => dialogShown);
+    expect(await page.evaluate(() => location.hash)).toBe('#/settings');
+
+    await page.close();
+  }, 60_000);
+});
+
+describe('請求書一覧のページ送り（実ブラウザ）', () => {
+  let server: Server;
+  let db: DatabaseSync;
+  let browser: Browser;
+  let base = '';
+  let dataDir = '';
+
+  beforeAll(async () => {
+    if (!fs.existsSync(path.resolve('dist/index.html'))) {
+      throw new Error('dist がありません。先に `npm run build` を実行してください。');
+    }
+    dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'invoice-ui-page-'));
+    const context = createApp(dataDir);
+    db = context.db;
+    server = context.app.listen(0, '127.0.0.1');
+    const listening = Promise.withResolvers<void>();
+    server.once('listening', listening.resolve);
+    await listening.promise;
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('no port');
+    base = `http://127.0.0.1:${address.port}`;
+
+    for (let i = 0; i < 55; i += 1) {
+      const created = await jsonRequestAt(base, '/api/invoices', { method: 'POST' });
+      await jsonRequestAt(base, `/api/invoices/${created.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          number: created.number,
+          issue_date: '2026-12-08',
+          due_date: '2027-01-31',
+          status: 'draft',
+          customer: { name: `顧客${i}`, honorific: '御中' },
+          note: '',
+          lines: [{ name: '作業', quantity_milli: 1000, unit: '式', unit_price: 10000, tax_rate: 10 }],
+        }),
+      });
+    }
+
+    browser = await puppeteer.launch({
+      executablePath: findChrome(),
+      headless: true,
+      args: ['--no-sandbox', '--disable-dev-shm-usage'],
+    });
+  }, 300_000);
+
+  afterAll(async () => {
+    await browser?.close();
+    const closed = Promise.withResolvers<void>();
+    server?.close(() => closed.resolve());
+    await closed.promise;
+    db?.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  async function jsonRequestAt(b: string, url: string, init: RequestInit): Promise<{ id: number; number: string }> {
+    const response = await fetch(b + url, {
+      headers: { 'Content-Type': 'application/json' },
+      ...init,
+    });
+    if (!response.ok) throw new Error(`${response.status}: ${await response.text()}`);
+    return (await response.json()) as { id: number; number: string };
+  }
+
+  it('55 件ではページ送りが出て、次へで 2 ページ目を表示する', async () => {
+    const page = await browser.newPage();
+    await page.goto(`${base}/#/invoices`, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('.pager', { timeout: 15_000 });
+    await page.waitForSelector('table.table tbody tr', { timeout: 15_000 });
+
+    const firstCount = await page.$$eval('table.table tbody tr', (rows) => rows.length);
+    expect(firstCount).toBe(50);
+
+    await clickByText(page, '.pager button', '次へ');
+    await page.waitForFunction(() => document.querySelectorAll('table.table tbody tr').length === 5, { timeout: 15_000 });
+
+    const secondCount = await page.$$eval('table.table tbody tr', (rows) => rows.length);
+    expect(secondCount).toBe(5);
+
+    await page.close();
+  }, 60_000);
 });
