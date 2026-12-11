@@ -7,7 +7,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
 import { formatDateJa, formatMoney, lineAmount, parseQuantity } from '../../shared/calc';
-import type { Customer, Item } from '../../shared/types';
+import type { Customer, Item, Settings } from '../../shared/types';
 import { MAX_LINES, TAX_CATEGORIES } from '../../shared/validate';
 import { api } from '../api';
 import { PreviewPane } from '../components/PreviewPane';
@@ -54,6 +54,7 @@ export function InvoiceEditorPage({ id }: { id: number }) {
   const [draft, setDraft] = useState<Draft | null>(null);
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [items, setItems] = useState<Item[]>([]);
+  const [settings, setSettings] = useState<Settings | null>(null);
   const [html, setHtml] = useState('');
   const [error, setError] = useState('');
   const [saveState, setSaveState] = useState('idle');
@@ -86,13 +87,14 @@ export function InvoiceEditorPage({ id }: { id: number }) {
 
   useEffect(() => {
     let cancelled = false;
-    Promise.all([api.getInvoice(id), api.listCustomers(), api.listItems()])
-      .then(([invoice, customerList, itemList]) => {
+    Promise.all([api.getInvoice(id), api.listCustomers(), api.listItems(), api.getSettings()])
+      .then(([invoice, customerList, itemList, settingsValue]) => {
         if (cancelled) return;
         revisionRef.current = invoice.revision ?? null;
         setDraft(toDraft(invoice));
         setCustomers(customerList);
         setItems(itemList);
+        setSettings(settingsValue);
       })
       .catch((cause: Error) => !cancelled && setError(cause.message));
     return () => {
@@ -465,6 +467,20 @@ export function InvoiceEditorPage({ id }: { id: number }) {
               再試行
             </button>
           )}
+        </div>
+      )}
+
+      {settings && (
+        <div className="issuer-summary">
+          <span className="issuer-label">発行元</span>
+          <span className="issuer-name">{settings.company_name || '未設定'}</span>
+          <span className="issuer-reg">
+            {settings.registration_no ? `登録番号 ${settings.registration_no}` : '登録番号 未登録'}
+          </span>
+          <a className="link" href="#/settings">
+            設定を開く
+          </a>
+          {!settings.company_name && <span className="issuer-warning">会社名が未設定です</span>}
         </div>
       )}
 

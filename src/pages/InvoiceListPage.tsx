@@ -106,7 +106,9 @@ export function InvoiceListPage({ go }: { go: (hash: string) => void }) {
       <header className="page-head">
         <div>
           <h1>請求書</h1>
-          <p className="muted">{rows.length} 件</p>
+          <p className="muted">
+            {rows.length} 件{hasFilter ? '（絞り込み中）' : ''}
+          </p>
         </div>
         <div className="head-actions">
           <button type="button" className="btn" onClick={() => void exportXlsx()} disabled={exporting || !rows.length}>
@@ -211,7 +213,7 @@ export function InvoiceListPage({ go }: { go: (hash: string) => void }) {
                     title="発行済みの PDF を再ダウンロード"
                     onClick={() => void download(row)}
                   >
-                    PDF
+                    PDF再出力
                   </button>
                 ) : (
                   <button

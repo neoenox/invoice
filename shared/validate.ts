@@ -178,10 +178,13 @@ export function normalizeLines(raw: unknown): InvoiceLine[] {
 export function normalizeInvoice(raw: unknown): InvoiceInput {
   const source = (raw ?? {}) as Record<string, unknown>;
   const issueDate = isoDate(source.issue_date, todayISO());
+  const dueDate = isoDate(source.due_date, monthEnd(issueDate, 1));
+  // 支払期限が発行日より前だと、帳票の意味が壊れる（issue #79）。
+  if (dueDate < issueDate) throw new HttpError(400, '支払期限は発行日以降にしてください');
   return {
     number: str(source.number, 40).trim(),
     issue_date: issueDate,
-    due_date: isoDate(source.due_date, monthEnd(issueDate, 1)),
+    due_date: dueDate,
     status: source.status === 'issued' ? 'issued' : 'draft',
     customer: normalizeCustomer(source.customer),
     note: str(source.note, 5000),
