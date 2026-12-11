@@ -300,10 +300,20 @@ export function InvoiceEditorPage({ id }: { id: number }) {
     });
   };
 
-  const removeLine = (index: number) =>
+  /** 指定した行・項目の入力へフォーカスする（追加・削除・Enter 移動用）。 */
+  const focusLine = (index: number, field: 'name' | 'quantity' | 'unit' | 'unit_price') => {
+    requestAnimationFrame(() => {
+      document.querySelector<HTMLElement>(`[data-line="${index}"][data-field="${field}"]`)?.focus();
+    });
+  };
+
+  const removeLine = (index: number) => {
+    const remaining = draft.lines.length - 1;
     setDraft((current) =>
       current ? { ...current, lines: current.lines.filter((_, i) => i !== index) } : current,
     );
+    if (remaining > 0) focusLine(Math.min(index, remaining - 1), 'name');
+  };
 
   const duplicateLine = (index: number) =>
     setDraft((current) => {
@@ -317,12 +327,38 @@ export function InvoiceEditorPage({ id }: { id: number }) {
 
   /** 上限に達したら行を増やさない（issue #46。サーバーも 300 行超を 400 で拒否する）。 */
   const atLineLimit = draft.lines.length >= MAX_LINES;
-  const addLine = () =>
+  const addLine = () => {
+    if (atLineLimit) return;
+    const index = draft.lines.length;
     setDraft((current) =>
       current && current.lines.length < MAX_LINES
         ? { ...current, lines: [...current.lines, emptyLine()] }
         : current,
     );
+    focusLine(index, 'name');
+  };
+
+  /** Enter で次の入力欄へ。最後の単価なら次の行の品目、次の行が無ければ行を追加する。 */
+  const advanceLine = (index: number, field: 'name' | 'quantity' | 'unit' | 'unit_price') => {
+    const order = ['name', 'quantity', 'unit', 'unit_price'] as const;
+    const position = order.indexOf(field);
+    if (position < order.length - 1) {
+      focusLine(index, order[position + 1]!);
+      return;
+    }
+    if (index + 1 < draft.lines.length) {
+      focusLine(index + 1, 'name');
+      return;
+    }
+    addLine();
+  };
+
+  const onEnter = (index: number, field: 'name' | 'quantity' | 'unit' | 'unit_price') =>
+    (event: ReactKeyboardEvent<HTMLElement>) => {
+      if (event.key !== 'Enter') return;
+      event.preventDefault();
+      advanceLine(index, field);
+    };
 
   const invalidQuantity = invalidQuantityLines(draft);
   const canExport =
@@ -647,6 +683,9 @@ export function InvoiceEditorPage({ id }: { id: number }) {
                           value={line.name}
                           title={line.name}
                           placeholder="品目名"
+                          data-line={index}
+                          data-field="name"
+                          onKeyDown={onEnter(index, 'name')}
                           onChange={(event) => applyItem(index, event.target.value)}
                         />
                       </td>
@@ -655,6 +694,9 @@ export function InvoiceEditorPage({ id }: { id: number }) {
                           className={quantity === null ? 'cell-input invalid' : 'cell-input'}
                           inputMode="decimal"
                           value={line.quantity}
+                          data-line={index}
+                          data-field="quantity"
+                          onKeyDown={onEnter(index, 'quantity')}
                           onChange={(event) => updateLine(index, { quantity: event.target.value })}
                         />
                       </td>
@@ -662,6 +704,9 @@ export function InvoiceEditorPage({ id }: { id: number }) {
                         <input
                           className="cell-input"
                           value={line.unit}
+                          data-line={index}
+                          data-field="unit"
+                          onKeyDown={onEnter(index, 'unit')}
                           onChange={(event) => updateLine(index, { unit: event.target.value })}
                         />
                       </td>
@@ -670,6 +715,9 @@ export function InvoiceEditorPage({ id }: { id: number }) {
                           className="cell-input num"
                           inputMode="numeric"
                           value={line.unit_price}
+                          data-line={index}
+                          data-field="unit_price"
+                          onKeyDown={onEnter(index, 'unit_price')}
                           onChange={(event) =>
                             updateLine(index, { unit_price: event.target.value.replace(/[^\d]/g, '') })
                           }

@@ -581,6 +581,90 @@ describe('キーボードと読み上げ（実ブラウザ）', () => {
     await page.close();
   }, 60_000);
 
+  it('複数ページの請求書はページ数と改ページ位置を表示する', async () => {
+    const long = await jsonRequest<{ id: number; number: string }>('/api/invoices', { method: 'POST' });
+    const lines = Array.from({ length: 60 }, (_, index) => ({
+      item_id: null,
+      name: `作業項目 ${index + 1}`,
+      quantity_milli: 1000,
+      unit: '式',
+      unit_price: 10000,
+      tax_rate: 10,
+    }));
+    await jsonRequest(`/api/invoices/${long.id}`, {
+      method: 'PUT',
+      body: JSON.stringify({
+        number: long.number,
+        issue_date: '2026-12-10',
+        due_date: '2027-01-31',
+        status: 'draft',
+        customer: {
+          name: 'ページ確認商事',
+          department: '',
+          honorific: '御中',
+          postal_code: '',
+          address: '',
+          email: '',
+        },
+        note: '',
+        lines,
+      }),
+    });
+
+    const page = await open(`#/invoices/${long.id}`);
+    await page.waitForSelector('[data-testid="preview-page-count"]', { timeout: 20_000 });
+    await page.waitForFunction(
+      () => {
+        const text = document.querySelector('[data-testid="preview-page-count"]')?.textContent ?? '';
+        const match = /全 (\d+) ページ/.exec(text);
+        return match ? Number(match[1]) > 1 : false;
+      },
+      { timeout: 20_000 },
+    );
+
+    const countText = await page.$eval('[data-testid="preview-page-count"]', (element) => element.textContent ?? '');
+    expect(countText).toMatch(/全 \d+ ページ/);
+    expect(await page.$$eval('.page-break', (elements) => elements.length)).toBeGreaterThan(0);
+    expect(await page.$$eval('.page-badge', (elements) => elements.length)).toBeGreaterThan(1);
+
+    await page.close();
+  }, 60_000);
+
+  it('Enter で次の入力欄へ移動し、最後の単価で行を追加する', async () => {
+    const page = await open(`#/invoices/${draftId}`);
+    await page.waitForSelector('[data-line="0"][data-field="quantity"]', { timeout: 15_000 });
+    const lineCount = await page.$$eval('table.lines-input tbody tr', (rows) => rows.length);
+
+    await page.focus('[data-line="0"][data-field="quantity"]');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => document.activeElement?.getAttribute('data-field') === 'unit', { timeout: 10_000 });
+
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => document.activeElement?.getAttribute('data-field') === 'unit_price', {
+      timeout: 10_000,
+    });
+
+    const lastIndex = lineCount - 1;
+    await page.focus(`[data-line="${lastIndex}"][data-field="unit_price"]`);
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(
+      (count) => document.querySelectorAll('table.lines-input tbody tr').length === count + 1,
+      { timeout: 10_000 },
+      lineCount,
+    );
+
+    const active = await page.waitForFunction(
+      (expected) =>
+        document.activeElement?.getAttribute('data-field') === 'name' &&
+        document.activeElement?.getAttribute('data-line') === String(expected),
+      { timeout: 10_000 },
+      lineCount,
+    );
+    expect(active).not.toBeNull();
+
+    await page.close();
+  }, 60_000);
+
   it('発行前ダイアログはフォーカスを閉じ込め、閉じると元のボタンに戻る', async () => {
     const page = await open(`#/invoices/${draftId}`);
     const pdfButton = await page.waitForSelector('.editor-topbar button.btn-primary', { timeout: 15_000 });
