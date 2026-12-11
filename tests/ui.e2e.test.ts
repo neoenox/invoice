@@ -590,3 +590,67 @@ describe('キーボードと読み上げ（実ブラウザ）', () => {
     await page.close();
   }, 60_000);
 });
+
+describe('未保存の保護（実ブラウザ）', () => {
+  it('設定は保存中に入力欄を無効化する', async () => {
+    const page = await open('#/settings');
+    const input = await page.waitForSelector('.settings-form input.input', { timeout: 15_000 });
+    if (!input) {
+      throw new Error('設定の入力欄が見つかりません');
+    }
+
+    let held: HTTPRequest | null = null;
+    await page.setRequestInterception(true);
+    page.on('request', (request) => {
+      if (request.method() === 'PUT' && request.url().includes('/api/settings')) {
+        held = request;
+        return;
+      }
+      void request.continue();
+    });
+
+    await input.click();
+    await page.keyboard.press('End');
+    await page.keyboard.type('x');
+    await page.click('.page-head button.btn-primary');
+    await waitUntil(() => held !== null);
+    expect(await page.$eval('.settings-form input.input', (element) => element.matches(':disabled'))).toBe(true);
+
+    await held!.continue();
+    await page.waitForFunction(
+      () => (document.querySelector('.ok')?.textContent ?? '').includes('設定を保存しました'),
+      { timeout: 15_000 },
+    );
+    expect(await page.$eval('.settings-form input.input', (element) => element.matches(':disabled'))).toBe(false);
+    await page.close();
+  }, 60_000);
+
+  it('顧客のキャンセルは未保存の変更を確認する', async () => {
+    const page = await open('#/customers');
+    await page.setViewport({ width: 1280, height: 900 });
+    const name = await page.waitForSelector('.form-pane input.input', { timeout: 15_000 });
+    if (!name) {
+      throw new Error('顧客名の入力欄が見つかりません');
+    }
+
+    await name.click();
+    await name.type('zzz');
+
+    let dismissed = false;
+    page.once('dialog', async (dialog) => {
+      dismissed = true;
+      await dialog.dismiss();
+    });
+    await page.click('[data-testid="customer-cancel"]');
+    await waitUntil(() => dismissed);
+    expect(await page.$eval('.form-pane input.input', (element) => (element as HTMLInputElement).value)).toBe('zzz');
+
+    page.once('dialog', async (dialog) => dialog.accept());
+    await page.click('[data-testid="customer-cancel"]');
+    await page.waitForFunction(
+      () => (document.querySelector('.form-pane input.input') as HTMLInputElement | null)?.value === '',
+      { timeout: 10_000 },
+    );
+    await page.close();
+  }, 60_000);
+});
