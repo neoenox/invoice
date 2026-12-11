@@ -32,6 +32,13 @@ export function isTaxCategory(value: string): boolean {
   return (TAX_CATEGORIES as readonly string[]).includes(value);
 }
 
+/** 品目の税区分。0% のときだけ意味を持つ（8% / 10% は空に揃える）。 */
+export function itemTaxCategory(taxRate: number, value: unknown): string {
+  if (taxRate !== 0) return '';
+  const category = str(value, 10);
+  return isTaxCategory(category) ? category : '';
+}
+
 /**
  * 適格請求書発行事業者の登録番号は「T」+ 13桁の数字。
  * 空欄は「未登録事業者」として許す（帳票にはその旨を出す）。
@@ -138,6 +145,10 @@ export function normalizeItemPatch(raw: unknown): Record<string, string | number
   if (body.tax_rate !== undefined) {
     const taxRate = int(body.tax_rate, 10);
     patch.tax_rate = TAX_RATES.includes(taxRate) ? taxRate : 10;
+    if (patch.tax_rate !== 0) patch.tax_category = '';
+  }
+  if (body.tax_category !== undefined && patch.tax_category === undefined) {
+    patch.tax_category = itemTaxCategory(0, body.tax_category);
   }
   if (body.is_archived !== undefined) patch.is_archived = int(body.is_archived) ? 1 : 0;
   return patch;

@@ -377,3 +377,37 @@ describe('適格請求書の入力（#20）', () => {
     expect(fetched.lines.map((line) => line.tax_category)).toEqual(['免税', '', '']);
   });
 });
+
+describe('品目の税区分（#75）', () => {
+  it('0% の税区分を作成・更新でき、課税に変えると空になる', async () => {
+    const owner = addUser('items-owner@example.com', 'admin');
+    const created = await send('POST', '/api/items', owner, {
+      name: '送料',
+      unit: '式',
+      unit_price: 500,
+      tax_rate: 0,
+      tax_category: '免税',
+    });
+    expect(created.status).toBe(201);
+    const item = (await created.json()) as { id: number; tax_rate: number; tax_category: string };
+    expect(item.tax_rate).toBe(0);
+    expect(item.tax_category).toBe('免税');
+
+    const taxable = await send('PUT', `/api/items/${item.id}`, owner, { tax_rate: 10, tax_category: '免税' });
+    expect(taxable.status).toBe(200);
+    expect(((await taxable.json()) as { tax_category: string }).tax_category).toBe('');
+
+    const exempt = await send('PUT', `/api/items/${item.id}`, owner, { tax_rate: 0, tax_category: '不課税' });
+    expect(((await exempt.json()) as { tax_category: string }).tax_category).toBe('不課税');
+  });
+
+  it('不正な税区分は空になる', async () => {
+    const owner = addUser('items-owner-2@example.com', 'admin');
+    const created = await send('POST', '/api/items', owner, {
+      name: '送料',
+      tax_rate: 0,
+      tax_category: 'でたらめ',
+    });
+    expect(((await created.json()) as { tax_category: string }).tax_category).toBe('');
+  });
+});

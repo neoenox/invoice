@@ -283,6 +283,7 @@ export function InvoiceEditorPage({ id }: { id: number }) {
       unit: master.unit,
       unit_price: String(master.unit_price),
       tax_rate: master.tax_rate,
+      tax_category: master.tax_rate === 0 ? (master.tax_category ?? '') : '',
     });
   };
 

@@ -138,15 +138,15 @@ export function listItems(db: DatabaseSync, includeArchived: boolean): Item[] {
 
 export function createItem(db: DatabaseSync, input: Omit<Item, 'id' | 'is_archived' | 'created_at'>): Item {
   const result = db
-    .prepare('INSERT INTO items (name, unit, unit_price, tax_rate, created_at) VALUES (?, ?, ?, ?, ?)')
-    .run(input.name, input.unit, input.unit_price, input.tax_rate, new Date().toISOString());
+    .prepare('INSERT INTO items (name, unit, unit_price, tax_rate, tax_category, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+    .run(input.name, input.unit, input.unit_price, input.tax_rate, input.tax_category, new Date().toISOString());
   return db.prepare('SELECT * FROM items WHERE id = ?').get(Number(result.lastInsertRowid)) as unknown as Item;
 }
 
 export function updateItem(db: DatabaseSync, id: number, patch: Partial<Item>): Item | null {
   const sets: string[] = [];
   const values: (string | number)[] = [];
-  for (const column of ['name', 'unit', 'unit_price', 'tax_rate', 'is_archived'] as const) {
+  for (const column of ['name', 'unit', 'unit_price', 'tax_rate', 'tax_category', 'is_archived'] as const) {
     if (patch[column] !== undefined) {
       sets.push(`${column} = ?`);
       values.push(patch[column] as string | number);
