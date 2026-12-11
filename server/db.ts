@@ -34,6 +34,7 @@ CREATE TABLE IF NOT EXISTS items (
   unit TEXT NOT NULL DEFAULT '',
   unit_price INTEGER NOT NULL DEFAULT 0,
   tax_rate INTEGER NOT NULL DEFAULT 10,
+  tax_category TEXT NOT NULL DEFAULT '',
   is_archived INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL
 );
@@ -87,6 +88,10 @@ function addMissingColumns(db: DatabaseSync): void {
   const lineColumns = db.prepare('PRAGMA table_info(invoice_lines)').all() as { name: string }[];
   if (!lineColumns.some((entry) => entry.name === 'tax_category')) {
     db.exec("ALTER TABLE invoice_lines ADD COLUMN tax_category TEXT NOT NULL DEFAULT ''");
+  }
+  const itemColumns = db.prepare('PRAGMA table_info(items)').all() as { name: string }[];
+  if (!itemColumns.some((entry) => entry.name === 'tax_category')) {
+    db.exec("ALTER TABLE items ADD COLUMN tax_category TEXT NOT NULL DEFAULT ''");
   }
 }
 

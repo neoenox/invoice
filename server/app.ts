@@ -15,6 +15,7 @@ import {
   HttpError,
   int,
   isValidRegistrationNo,
+  itemTaxCategory,
   normalizeCustomer,
   normalizeCustomerPatch,
   normalizeInvoice,
@@ -181,6 +182,7 @@ export function createApp(dataDir: string): AppContext {
         unit: str(body.unit, MAX_ITEM_UNIT),
         unit_price: Math.min(MAX_UNIT_PRICE, Math.max(0, int(body.unit_price, 0))),
         tax_rate: TAX_RATES.includes(taxRate) ? taxRate : 10,
+        tax_category: itemTaxCategory(TAX_RATES.includes(taxRate) ? taxRate : 10, body.tax_category),
       }),
     );
   });

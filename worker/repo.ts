@@ -237,9 +237,17 @@ export async function createItem(
 ): Promise<Item> {
   const result = await db
     .prepare(
-      'INSERT INTO items (owner_id, name, unit, unit_price, tax_rate, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+      'INSERT INTO items (owner_id, name, unit, unit_price, tax_rate, tax_category, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
     )
-    .bind(owner, input.name, input.unit, input.unit_price, input.tax_rate, new Date().toISOString())
+    .bind(
+      owner,
+      input.name,
+      input.unit,
+      input.unit_price,
+      input.tax_rate,
+      input.tax_category,
+      new Date().toISOString(),
+    )
     .run();
   const created = (await db
     .prepare('SELECT * FROM items WHERE id = ? AND owner_id = ?')
@@ -266,6 +274,7 @@ export async function updateItem(
          unit = COALESCE(?, unit),
          unit_price = COALESCE(?, unit_price),
          tax_rate = COALESCE(?, tax_rate),
+         tax_category = CASE WHEN COALESCE(?, tax_rate) = 0 THEN COALESCE(?, tax_category) ELSE '' END,
          is_archived = COALESCE(?, is_archived)
        WHERE id = ? AND owner_id = ?`,
     )
@@ -274,6 +283,8 @@ export async function updateItem(
       patch.unit ?? null,
       patch.unit_price ?? null,
       patch.tax_rate ?? null,
+      patch.tax_rate ?? null,
+      patch.tax_category ?? null,
       patch.is_archived ?? null,
       id,
       owner,

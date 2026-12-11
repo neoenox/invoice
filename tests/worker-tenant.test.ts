@@ -138,7 +138,7 @@ describe('テナント分離', () => {
       address: '',
       email: '',
     });
-    const item = await createItem(database, alice, { name: 'アリスの品目', unit: '式', unit_price: 1000, tax_rate: 10 });
+    const item = await createItem(database, alice, { name: 'アリスの品目', unit: '式', unit_price: 1000, tax_rate: 10, tax_category: '' });
 
     expect(
       (await request(`/api/customers/${customer.id}`, bobCookie, { method: 'PUT', body: JSON.stringify({ name: '乗っ取り' }) }))

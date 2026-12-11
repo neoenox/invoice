@@ -21,6 +21,8 @@ export interface Item {
   unit: string;
   unit_price: number;
   tax_rate: number;
+  /** 0% のときの税区分（非課税・不課税・免税・対象外）。8/10% は空。 */
+  tax_category: string;
   is_archived: number;
   created_at: string;
 }

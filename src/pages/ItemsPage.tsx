@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { formatMoney } from '../../shared/calc';
 import type { Item } from '../../shared/types';
+import { TAX_CATEGORIES } from '../../shared/validate';
 import { api } from '../api';
 
 const TAX_RATES = [10, 8, 0];
@@ -10,9 +11,10 @@ interface ItemForm {
   unit: string;
   unit_price: string;
   tax_rate: number;
+  tax_category: string;
 }
 
-const EMPTY: ItemForm = { name: '', unit: '', unit_price: '', tax_rate: 10 };
+const EMPTY: ItemForm = { name: '', unit: '', unit_price: '', tax_rate: 10, tax_category: '' };
 
 /** 入力が編集開始時の値（新規なら空）から変わったか。 */
 function isDirty(form: ItemForm, baseline: ItemForm): boolean {
@@ -20,7 +22,8 @@ function isDirty(form: ItemForm, baseline: ItemForm): boolean {
     form.name !== baseline.name ||
     form.unit !== baseline.unit ||
     form.unit_price !== baseline.unit_price ||
-    form.tax_rate !== baseline.tax_rate
+    form.tax_rate !== baseline.tax_rate ||
+    form.tax_category !== baseline.tax_category
   );
 }
 
@@ -63,6 +66,7 @@ export function ItemsPage() {
       unit: item.unit,
       unit_price: String(item.unit_price),
       tax_rate: item.tax_rate,
+      tax_category: item.tax_category ?? '',
     };
     setEditingId(item.id);
     setForm(next);
@@ -88,6 +92,8 @@ export function ItemsPage() {
         unit: form.unit,
         unit_price: Math.max(0, Math.trunc(Number(form.unit_price) || 0)),
         tax_rate: form.tax_rate,
+        // 税区分は 0% のときだけ送る（8/10% は空に揃える）。
+        tax_category: form.tax_rate === 0 ? form.tax_category : '',
       };
       if (editingId === null) {
         await api.createItem(body);
@@ -168,7 +174,7 @@ export function ItemsPage() {
                   <td>{item.name}</td>
                   <td>{item.unit}</td>
                   <td className="num">¥{formatMoney(item.unit_price)}</td>
-                  <td>{item.tax_rate === 0 ? '非課税' : `${item.tax_rate}%`}</td>
+                  <td>{item.tax_rate === 0 ? item.tax_category || '非課税' : `${item.tax_rate}%`}</td>
                   <td>{item.is_archived ? 'アーカイブ' : '有効'}</td>
                   <td className="actions">
                     <button
@@ -232,6 +238,22 @@ export function ItemsPage() {
               </select>
             </label>
           </div>
+          {form.tax_rate === 0 && (
+            <label className="field">
+              <span>税区分</span>
+              <select
+                className="input"
+                value={form.tax_category || '非課税'}
+                onChange={(event) => setForm({ ...form, tax_category: event.target.value })}
+              >
+                {TAX_CATEGORIES.map((category) => (
+                  <option key={category} value={category}>
+                    {category}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           <div className="form-actions">
             <button type="button" className="btn btn-primary" onClick={submit} disabled={!form.name.trim()}>
               {editingId === null ? '追加' : '保存'}
