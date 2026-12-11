@@ -859,6 +859,35 @@ button.back {
   background: #dfe3e9;
 }
 
+.preview-meta {
+  margin-bottom: 6px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.preview-content {
+  position: relative;
+}
+
+.page-break {
+  position: absolute;
+  left: 0;
+  right: 0;
+  border-top: 1px dashed #b8c1cc;
+  pointer-events: none;
+}
+
+.page-badge {
+  position: absolute;
+  right: 4px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.92);
+  color: var(--muted);
+  font-size: 9px;
+  letter-spacing: 0.04em;
+}
+
 .preview-scale {
   position: relative;
   width: 100%;
