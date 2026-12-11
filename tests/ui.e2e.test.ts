@@ -695,3 +695,44 @@ describe('未保存の保護（実ブラウザ）', () => {
     await page.close();
   }, 60_000);
 });
+
+describe('操作のフィードバック（実ブラウザ）', () => {
+  it('請求書の削除に完了メッセージが出る', async () => {
+    const created = await jsonRequest<{ id: number; number: string }>('/api/invoices', { method: 'POST' });
+    const page = await open('#/invoices');
+    await page.waitForSelector('table.table tbody tr', { timeout: 15_000 });
+
+    page.once('dialog', async (dialog) => dialog.accept());
+    const clicked = await page.evaluate((id) => {
+      const rows = Array.from(document.querySelectorAll('table.table tbody tr'));
+      const row = rows.find((element) => element.querySelector(`a[href="#/invoices/${id}"]`));
+      const button = Array.from(row?.querySelectorAll('td.actions button') ?? []).find(
+        (element) => element.textContent?.trim() === '削除',
+      );
+      (button as HTMLButtonElement | undefined)?.click();
+      return Boolean(button);
+    }, created.id);
+    expect(clicked).toBe(true);
+
+    await page.waitForFunction((number) => (document.querySelector('.ok')?.textContent ?? '').includes(number), {
+      timeout: 10_000,
+    }, created.number);
+    await page.close();
+  }, 60_000);
+
+  it('顧客のアーカイブに完了メッセージが出る', async () => {
+    await jsonRequest('/api/customers', {
+      method: 'POST',
+      body: JSON.stringify({ name: `アーカイブ確認 ${Date.now()}` }),
+    });
+    const page = await open('#/customers');
+    await page.waitForSelector('table.table tbody tr', { timeout: 15_000 });
+
+    await clickByText(page, 'table.table tbody tr button', 'アーカイブ');
+    await page.waitForFunction(
+      () => (document.querySelector('.ok')?.textContent ?? '').includes('アーカイブしました'),
+      { timeout: 10_000 },
+    );
+    await page.close();
+  }, 60_000);
+});

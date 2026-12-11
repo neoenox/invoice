@@ -114,6 +114,8 @@ export function ItemsPage() {
   const toggleArchive = async (item: Item) => {
     try {
       await api.updateItem(item.id, { is_archived: item.is_archived ? 0 : 1 });
+      setError('');
+      setMessage(item.is_archived ? '復帰しました' : 'アーカイブしました');
       load();
     } catch (cause) {
       setError((cause as Error).message);

@@ -57,6 +57,7 @@ export function InvoiceEditorPage({ id }: { id: number }) {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [html, setHtml] = useState('');
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
   const [saveState, setSaveState] = useState('idle');
   const [savedAt, setSavedAt] = useState('');
   /** 入力が変わってから保存が終わるまでの間 true（離脱警告と「未保存」表示に使う）。 */
@@ -349,6 +350,7 @@ export function InvoiceEditorPage({ id }: { id: number }) {
       const { blob, filename } = await api.downloadPdf(id);
       downloadBlob(blob, filename);
       setDraft((value) => (value ? { ...value, status: 'issued' } : value));
+      setNotice('発行済みにしました。訂正する場合は一覧から複製してください。');
     } catch (cause) {
       setError((cause as Error).message);
     } finally {
@@ -470,6 +472,8 @@ export function InvoiceEditorPage({ id }: { id: number }) {
           )}
         </div>
       )}
+
+      {notice && <p className="ok editor-notice">{notice}</p>}
 
       {settings && (
         <div className="issuer-summary">
