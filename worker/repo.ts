@@ -1,4 +1,4 @@
-import type { D1Database } from '@cloudflare/workers-types';
+import type { D1Database, D1PreparedStatement } from '@cloudflare/workers-types';
 import { computeTotals, monthEnd, nextInvoiceNumber, todayISO } from '../shared/calc';
 import type {
   Customer,
@@ -86,53 +86,74 @@ export async function getSettings(db: D1Database, owner: number): Promise<Settin
   };
 }
 
+/**
+ * 設定を更新する。設定の行の作成・更新・監査ログを1つの batch（トランザクション）で確定させる
+ * （issue #98）。監査 INSERT が失敗すれば設定も変わらない。監査リースの中で行うので、
+ * 並行更新でもハッシュ鎖が分岐しない（issue #42）。
+ */
 export async function updateSettings(
   db: D1Database,
   owner: number,
   patch: Partial<Settings>,
   actor?: string | null,
 ): Promise<Settings> {
-  const before = await getSettings(db, owner);
-  await db.prepare('INSERT OR IGNORE INTO user_settings (user_id) VALUES (?)').bind(owner).run();
-  // 未指定の項目は COALESCE で現在値を保つ（動的に SET 句を組み立てない）。
-  await db
-    .prepare(
-      `UPDATE user_settings SET
-         company_name = COALESCE(?, company_name),
-         address = COALESCE(?, address),
-         tel = COALESCE(?, tel),
-         email = COALESCE(?, email),
-         registration_no = COALESCE(?, registration_no),
-         bank_info = COALESCE(?, bank_info),
-         default_note = COALESCE(?, default_note)
-       WHERE user_id = ?`,
-    )
-    .bind(
-      patch.company_name ?? null,
-      patch.address ?? null,
-      patch.tel ?? null,
-      patch.email ?? null,
-      patch.registration_no ?? null,
-      patch.bank_info ?? null,
-      patch.default_note ?? null,
-      owner,
-    )
-    .run();
+  return withAuditLease(db, owner, async () => {
+    const before = await getSettings(db, owner);
+    // 監査に残す「変更後」は、下の UPDATE（未指定は COALESCE で据え置き）と同じ結果になるように組む。
+    const after: Settings = {
+      company_name: patch.company_name ?? before.company_name,
+      address: patch.address ?? before.address,
+      tel: patch.tel ?? before.tel,
+      email: patch.email ?? before.email,
+      registration_no: patch.registration_no ?? before.registration_no,
+      bank_info: patch.bank_info ?? before.bank_info,
+      default_note: patch.default_note ?? before.default_note,
+      logo_file: patch.logo_file !== undefined ? patch.logo_file : before.logo_file,
+      hanko_file: patch.hanko_file !== undefined ? patch.hanko_file : before.hanko_file,
+    };
+    // 画像は NULL（削除）を書きたいので、指定時だけ直接更新する。
+    const images: D1PreparedStatement[] = [];
+    if (patch.logo_file !== undefined) {
+      images.push(
+        db.prepare('UPDATE user_settings SET logo_file = ? WHERE user_id = ?').bind(patch.logo_file, owner),
+      );
+    }
+    if (patch.hanko_file !== undefined) {
+      images.push(
+        db.prepare('UPDATE user_settings SET hanko_file = ? WHERE user_id = ?').bind(patch.hanko_file, owner),
+      );
+    }
 
-  // 画像は NULL（削除）を書きたいので、指定時だけ直接更新する。
-  if (patch.logo_file !== undefined) {
-    await db.prepare('UPDATE user_settings SET logo_file = ? WHERE user_id = ?').bind(patch.logo_file, owner).run();
-  }
-  if (patch.hanko_file !== undefined) {
-    await db.prepare('UPDATE user_settings SET hanko_file = ? WHERE user_id = ?').bind(patch.hanko_file, owner).run();
-  }
-
-  // 振込先・登録番号・社名の変更は、請求書以上に追跡したい（issue #21）。
-  const after = await getSettings(db, owner);
-  await (
-    await auditStatement(db, owner, { entity: 'settings' }, 'update', before, after, actor)
-  ).run();
-  return after;
+    // 振込先・登録番号・社名の変更は、請求書以上に追跡したい（issue #21）。
+    await db.batch([
+      db.prepare('INSERT OR IGNORE INTO user_settings (user_id) VALUES (?)').bind(owner),
+      db
+        .prepare(
+          `UPDATE user_settings SET
+             company_name = COALESCE(?, company_name),
+             address = COALESCE(?, address),
+             tel = COALESCE(?, tel),
+             email = COALESCE(?, email),
+             registration_no = COALESCE(?, registration_no),
+             bank_info = COALESCE(?, bank_info),
+             default_note = COALESCE(?, default_note)
+           WHERE user_id = ?`,
+        )
+        .bind(
+          patch.company_name ?? null,
+          patch.address ?? null,
+          patch.tel ?? null,
+          patch.email ?? null,
+          patch.registration_no ?? null,
+          patch.bank_info ?? null,
+          patch.default_note ?? null,
+          owner,
+        ),
+      ...images,
+      await auditStatement(db, owner, { entity: 'settings' }, 'update', before, after, actor),
+    ]);
+    return getSettings(db, owner);
+  });
 }
 
 export async function listCustomers(db: D1Database, owner: number, includeArchived: boolean): Promise<Customer[]> {
@@ -142,38 +163,55 @@ export async function listCustomers(db: D1Database, owner: number, includeArchiv
   return rows<Customer>(await db.prepare(sql).bind(owner).all());
 }
 
+/**
+ * 顧客を作る。INSERT と監査ログを1つの batch で確定させる（issue #98）。
+ * 顧客 id は INSERT の後でしか分からないので、監査の entity_id は SQL の `MAX(id)` で埋め、
+ * ハッシュ入力は `hash_input` に残す（請求書と同じ方式）。
+ */
 export async function createCustomer(
   db: D1Database,
   owner: number,
   input: CustomerSnapshot,
   actor?: string | null,
 ): Promise<Customer> {
-  const result = await db
-    .prepare(
-      `INSERT INTO customers (owner_id, name, department, honorific, postal_code, address, email, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-    )
-    .bind(
-      owner,
-      input.name,
-      input.department,
-      input.honorific,
-      input.postal_code,
-      input.address,
-      input.email,
-      new Date().toISOString(),
-    )
-    .run();
-  const created = (await db
-    .prepare('SELECT * FROM customers WHERE id = ? AND owner_id = ?')
-    .bind(result.meta.last_row_id, owner)
-    .first<Customer>())!;
-  await (
-    await auditStatement(db, owner, { entity: 'customer', entityId: created.id }, 'create', undefined, created, actor)
-  ).run();
-  return created;
+  return withAuditLease(db, owner, async () => {
+    const results = await db.batch([
+      db
+        .prepare(
+          `INSERT INTO customers (owner_id, name, department, honorific, postal_code, address, email, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .bind(
+          owner,
+          input.name,
+          input.department,
+          input.honorific,
+          input.postal_code,
+          input.address,
+          input.email,
+          new Date().toISOString(),
+        ),
+      await auditStatement(
+        db,
+        owner,
+        { entity: 'customer', entityId: null },
+        'create',
+        undefined,
+        input,
+        actor,
+        undefined,
+        { entityIdSql: { sql: 'SELECT MAX(id) FROM customers WHERE owner_id = ?', params: [owner] } },
+      ),
+    ]);
+    const id = Number(results[0]?.meta.last_row_id);
+    return (await db.prepare('SELECT * FROM customers WHERE id = ? AND owner_id = ?').bind(id, owner).first<Customer>())!;
+  });
 }
 
+/**
+ * 顧客を更新する。UPDATE と監査ログを1つの batch で確定させる（issue #98）。
+ * 無い顧客は null（何も書かない）。
+ */
 export async function updateCustomer(
   db: D1Database,
   owner: number,
@@ -181,45 +219,51 @@ export async function updateCustomer(
   patch: Partial<Customer>,
   actor?: string | null,
 ): Promise<Customer | null> {
-  const before = await db
-    .prepare('SELECT * FROM customers WHERE id = ? AND owner_id = ?')
-    .bind(id, owner)
-    .first<Customer>();
-  await db
-    .prepare(
-      `UPDATE customers SET
-         name = COALESCE(?, name),
-         department = COALESCE(?, department),
-         honorific = COALESCE(?, honorific),
-         postal_code = COALESCE(?, postal_code),
-         address = COALESCE(?, address),
-         email = COALESCE(?, email),
-         is_archived = COALESCE(?, is_archived)
-       WHERE id = ? AND owner_id = ?`,
-    )
-    .bind(
-      patch.name ?? null,
-      patch.department ?? null,
-      patch.honorific ?? null,
-      patch.postal_code ?? null,
-      patch.address ?? null,
-      patch.email ?? null,
-      patch.is_archived ?? null,
-      id,
-      owner,
-    )
-    .run();
-  const after =
-    (await db
+  return withAuditLease(db, owner, async () => {
+    const before = await db
       .prepare('SELECT * FROM customers WHERE id = ? AND owner_id = ?')
       .bind(id, owner)
-      .first<Customer>()) ?? null;
-  if (after) {
-    await (
-      await auditStatement(db, owner, { entity: 'customer', entityId: id }, 'update', before ?? null, after, actor)
-    ).run();
-  }
-  return after;
+      .first<Customer>();
+    if (!before) return null;
+    // 監査に残す「変更後」は、下の UPDATE（未指定は COALESCE で据え置き）と同じ結果になるように組む。
+    const after: Customer = {
+      ...before,
+      name: patch.name ?? before.name,
+      department: patch.department ?? before.department,
+      honorific: patch.honorific ?? before.honorific,
+      postal_code: patch.postal_code ?? before.postal_code,
+      address: patch.address ?? before.address,
+      email: patch.email ?? before.email,
+      is_archived: patch.is_archived ?? before.is_archived,
+    };
+    await db.batch([
+      db
+        .prepare(
+          `UPDATE customers SET
+             name = COALESCE(?, name),
+             department = COALESCE(?, department),
+             honorific = COALESCE(?, honorific),
+             postal_code = COALESCE(?, postal_code),
+             address = COALESCE(?, address),
+             email = COALESCE(?, email),
+             is_archived = COALESCE(?, is_archived)
+           WHERE id = ? AND owner_id = ?`,
+        )
+        .bind(
+          patch.name ?? null,
+          patch.department ?? null,
+          patch.honorific ?? null,
+          patch.postal_code ?? null,
+          patch.address ?? null,
+          patch.email ?? null,
+          patch.is_archived ?? null,
+          id,
+          owner,
+        ),
+      await auditStatement(db, owner, { entity: 'customer', entityId: id }, 'update', before, after, actor),
+    ]);
+    return (await db.prepare('SELECT * FROM customers WHERE id = ? AND owner_id = ?').bind(id, owner).first<Customer>()) ?? null;
+  });
 }
 
 export async function listItems(db: D1Database, owner: number, includeArchived: boolean): Promise<Item[]> {
@@ -229,36 +273,52 @@ export async function listItems(db: D1Database, owner: number, includeArchived: 
   return rows<Item>(await db.prepare(sql).bind(owner).all());
 }
 
+/**
+ * 品目を作る。INSERT と監査ログを1つの batch で確定させる（issue #98）。
+ * 品目 id は INSERT の後でしか分からないので、監査の entity_id は SQL の `MAX(id)` で埋める。
+ */
 export async function createItem(
   db: D1Database,
   owner: number,
   input: Omit<Item, 'id' | 'is_archived' | 'created_at'>,
   actor?: string | null,
 ): Promise<Item> {
-  const result = await db
-    .prepare(
-      'INSERT INTO items (owner_id, name, unit, unit_price, tax_rate, tax_category, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
-    )
-    .bind(
-      owner,
-      input.name,
-      input.unit,
-      input.unit_price,
-      input.tax_rate,
-      input.tax_category,
-      new Date().toISOString(),
-    )
-    .run();
-  const created = (await db
-    .prepare('SELECT * FROM items WHERE id = ? AND owner_id = ?')
-    .bind(result.meta.last_row_id, owner)
-    .first<Item>())!;
-  await (
-    await auditStatement(db, owner, { entity: 'item', entityId: created.id }, 'create', undefined, created, actor)
-  ).run();
-  return created;
+  return withAuditLease(db, owner, async () => {
+    const results = await db.batch([
+      db
+        .prepare(
+          'INSERT INTO items (owner_id, name, unit, unit_price, tax_rate, tax_category, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        )
+        .bind(
+          owner,
+          input.name,
+          input.unit,
+          input.unit_price,
+          input.tax_rate,
+          input.tax_category,
+          new Date().toISOString(),
+        ),
+      await auditStatement(
+        db,
+        owner,
+        { entity: 'item', entityId: null },
+        'create',
+        undefined,
+        input,
+        actor,
+        undefined,
+        { entityIdSql: { sql: 'SELECT MAX(id) FROM items WHERE owner_id = ?', params: [owner] } },
+      ),
+    ]);
+    const id = Number(results[0]?.meta.last_row_id);
+    return (await db.prepare('SELECT * FROM items WHERE id = ? AND owner_id = ?').bind(id, owner).first<Item>())!;
+  });
 }
 
+/**
+ * 品目を更新する。UPDATE と監査ログを1つの batch で確定させる（issue #98）。
+ * 無い品目は null（何も書かない）。
+ */
 export async function updateItem(
   db: D1Database,
   owner: number,
@@ -266,37 +326,47 @@ export async function updateItem(
   patch: Partial<Item>,
   actor?: string | null,
 ): Promise<Item | null> {
-  const before = await db.prepare('SELECT * FROM items WHERE id = ? AND owner_id = ?').bind(id, owner).first<Item>();
-  await db
-    .prepare(
-      `UPDATE items SET
-         name = COALESCE(?, name),
-         unit = COALESCE(?, unit),
-         unit_price = COALESCE(?, unit_price),
-         tax_rate = COALESCE(?, tax_rate),
-         tax_category = CASE WHEN COALESCE(?, tax_rate) = 0 THEN COALESCE(?, tax_category) ELSE '' END,
-         is_archived = COALESCE(?, is_archived)
-       WHERE id = ? AND owner_id = ?`,
-    )
-    .bind(
-      patch.name ?? null,
-      patch.unit ?? null,
-      patch.unit_price ?? null,
-      patch.tax_rate ?? null,
-      patch.tax_rate ?? null,
-      patch.tax_category ?? null,
-      patch.is_archived ?? null,
-      id,
-      owner,
-    )
-    .run();
-  const after = (await db.prepare('SELECT * FROM items WHERE id = ? AND owner_id = ?').bind(id, owner).first<Item>()) ?? null;
-  if (after) {
-    await (
-      await auditStatement(db, owner, { entity: 'item', entityId: id }, 'update', before ?? null, after, actor)
-    ).run();
-  }
-  return after;
+  return withAuditLease(db, owner, async () => {
+    const before = await db.prepare('SELECT * FROM items WHERE id = ? AND owner_id = ?').bind(id, owner).first<Item>();
+    if (!before) return null;
+    // 税率は「未指定なら現状維持」。下の CASE と同じ判定で「変更後」を組む。
+    const taxRate = patch.tax_rate ?? before.tax_rate;
+    const after: Item = {
+      ...before,
+      name: patch.name ?? before.name,
+      unit: patch.unit ?? before.unit,
+      unit_price: patch.unit_price ?? before.unit_price,
+      tax_rate: taxRate,
+      tax_category: taxRate !== 0 ? '' : patch.tax_category ?? before.tax_category,
+      is_archived: patch.is_archived ?? before.is_archived,
+    };
+    await db.batch([
+      db
+        .prepare(
+          `UPDATE items SET
+             name = COALESCE(?, name),
+             unit = COALESCE(?, unit),
+             unit_price = COALESCE(?, unit_price),
+             tax_rate = COALESCE(?, tax_rate),
+             tax_category = CASE WHEN COALESCE(?, tax_rate) = 0 THEN COALESCE(?, tax_category) ELSE '' END,
+             is_archived = COALESCE(?, is_archived)
+           WHERE id = ? AND owner_id = ?`,
+        )
+        .bind(
+          patch.name ?? null,
+          patch.unit ?? null,
+          patch.unit_price ?? null,
+          patch.tax_rate ?? null,
+          patch.tax_rate ?? null,
+          patch.tax_category ?? null,
+          patch.is_archived ?? null,
+          id,
+          owner,
+        ),
+      await auditStatement(db, owner, { entity: 'item', entityId: id }, 'update', before, after, actor),
+    ]);
+    return (await db.prepare('SELECT * FROM items WHERE id = ? AND owner_id = ?').bind(id, owner).first<Item>()) ?? null;
+  });
 }
 
 function toLine(row: LineRow): InvoiceLine {
@@ -562,8 +632,11 @@ export class AuditLeaseBusyError extends Error {
  * 既存の `pdf_leases` と同じく、D1 の書き込み直列化 + `INSERT OR IGNORE` で
  * 1人だけがリースを取れる。リースの中で「最新ハッシュを読む → 計算 → INSERT」を
  * 行うので、並行保存でも鎖が分岐しない。プロセスが落ちたリースは TTL で回収する。
+ *
+ * データ変更と監査 INSERT を1つの batch で確定させたい呼び出し側（issue #98 / #97）も
+ * この中で `db.batch` を組める（`worker/users.ts` の `purgeUser` も使う）。
  */
-async function withAuditLease<T>(db: D1Database, owner: number, operation: () => Promise<T>): Promise<T> {
+export async function withAuditLease<T>(db: D1Database, owner: number, operation: () => Promise<T>): Promise<T> {
   const token = crypto.randomUUID();
   let acquired = false;
   for (let attempt = 0; attempt < AUDIT_LEASE_ATTEMPTS && !acquired; attempt += 1) {
@@ -608,6 +681,23 @@ export async function recordAudit(
   await withAuditLease(db, owner, async () => {
     await (await auditStatement(db, owner, target, action, before, after, actor)).run();
   });
+}
+
+/**
+ * ユーザー削除の監査ログ1行分（issue #97）。
+ *
+ * データの DELETE と同じ batch に入れて確定させるため、文だけを返す（batch を組むのは
+ * `purgeUser`）。`owner` は操作した管理者で、その人の鎖につなぐ。
+ * `actorEmail` は「誰が」の列（issue #21）。削除対象の id はエンティティ側に残る。
+ */
+export async function userDeletionAuditStatement(
+  db: D1Database,
+  owner: number,
+  target: number,
+  payload: unknown,
+  actorEmail?: string | null,
+): Promise<D1PreparedStatement> {
+  return auditStatement(db, owner, { entity: 'user', entityId: target }, 'delete', undefined, payload, actorEmail);
 }
 
 export interface AuditRow {
