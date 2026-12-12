@@ -563,8 +563,10 @@ app.put('/api/settings', async (c) => {
     const previous = current[key];
     if (typeof value === 'string' && value.startsWith('data:')) {
       const image = parseImageDataUrl(value);
-      const name = `${kind}.${image.ext}`;
-      // 新しい画像を先に置く。旧画像は D1 の更新が通るまで消さない（拡張子が変わる差し替え対策）。
+      // 内容ハッシュをキーに入れ、同じ拡張子の差し替えでも旧画像を上書きしない（issue #100）。
+      const hash = await repo.hashBytes(image.bytes);
+      const name = `${kind}-${hash.slice(0, 12)}.${image.ext}`;
+      // 新しい画像を先に置く。旧画像は D1 の更新が通るまで消さない。
       await c.env.ASSETS_KV.put(imageKey(owner, name), image.bytes);
       uploaded.push({ name, previous });
       patch[key] = name;
@@ -579,8 +581,7 @@ app.put('/api/settings', async (c) => {
   try {
     updated = await repo.updateSettings(c.env.DB, owner, patch, await actorEmail(c));
   } catch (error) {
-    // D1 が失敗したら、置いたばかりの新しい画像を片付ける（旧画像はそのまま）。
-    // 同じファイル名（同じ拡張子）への差し替えは上書き済みなので、旧画像の内容までは戻せない。
+    // D1 が失敗したら、置いたばかりの新しい画像を片付ける（旧画像はそのまま残る）。
     for (const entry of uploaded) {
       if (entry.previous !== entry.name) {
         await c.env.ASSETS_KV.delete(imageKey(owner, entry.name)).catch(() => undefined);
@@ -933,7 +934,7 @@ app.post('/api/invoices/:id/pdf', async (c) => {
 /** ロゴ・印影の配信（KV）。該当しないパスは Static Assets（React のJS/CSS）へ流す。 */
 app.get('/assets/:name', async (c) => {
   const name = c.req.param('name');
-  if (!/^(logo|hanko)\.(png|jpg)$/.test(name)) return c.env.ASSETS.fetch(c.req.raw);
+  if (!/^(logo|hanko)(-[a-f0-9]{12})?\.(png|jpg)$/.test(name)) return c.env.ASSETS.fetch(c.req.raw);
   const owner = await accountUserId(c);
   if (!owner) return c.json({ error: 'ログインが必要です' }, 401);
   const bytes = (await c.env.ASSETS_KV.get(imageKey(owner, name), 'arrayBuffer')) as ArrayBuffer | null;
