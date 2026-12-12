@@ -157,6 +157,33 @@ describe('入力検証', () => {
     });
     expect(response.status).toBe(400);
   });
+
+  it('発行済みは API から変更・差し戻しできない', async () => {
+    const invoice = await createInvoice();
+    const body = invoiceBody(invoice.number);
+    const put = (payload: unknown) =>
+      fetch(`${base}/api/invoices/${invoice.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+
+    expect((await put(body)).status).toBe(200);
+    db.prepare("UPDATE invoices SET status = 'issued' WHERE id = ?").run(invoice.id);
+
+    // 同一内容（PDF 後の自動保存）は通る。
+    expect((await put(body)).status).toBe(200);
+    expect(((await (await fetch(`${base}/api/invoices/${invoice.id}`)).json()) as { status: string }).status).toBe('issued');
+
+    // 内容変更は 409。
+    const changed = await put({ ...body, note: '訂正' });
+    expect(changed.status).toBe(409);
+    expect(((await changed.json()) as { error: string }).error).toContain('発行済み');
+
+    // status: draft を送っても無視される。
+    expect((await put({ ...body, status: 'draft' })).status).toBe(200);
+    expect(((await (await fetch(`${base}/api/invoices/${invoice.id}`)).json()) as { status: string }).status).toBe('issued');
+  });
 });
 
 describe('一覧検索', () => {
