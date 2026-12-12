@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import type { DatabaseSync } from 'node:sqlite';
 import { formatQuantity, todayISO } from '../shared/calc';
@@ -37,8 +38,8 @@ import {
   listCustomers,
   listInvoices,
   listItems,
+  markIssuedLocal,
   saveInvoice,
-  setInvoiceStatus,
   updateCustomer,
   updateItem,
   updateSettings,
@@ -61,6 +62,18 @@ function assetFilename(kind: 'logo' | 'hanko', dataUrl: string): { name: string;
 
 function safeFileName(value: string): string {
   return value.replace(/[\\/:*?"<>|\r\n]/g, '_').slice(0, 80);
+}
+
+/** 発行済み PDF（または今作った PDF）を返す。 */
+function sendPdf(res: Response, pdf: Buffer, number: string, customer: string): void {
+  const fileName = safeFileName(`請求書_${number}_${customer}.pdf`);
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader(
+    'Content-Disposition',
+    `attachment; filename="invoice-${safeFileName(number)}.pdf"; filename*=UTF-8''${encodeURIComponent(fileName)}`,
+  );
+  res.setHeader('Content-Length', String(pdf.length));
+  res.end(pdf);
 }
 
 export interface AppContext {
@@ -299,20 +312,26 @@ export function createApp(dataDir: string): AppContext {
     if (!invoice.customer.name.trim()) return res.status(400).json({ error: '宛名を入力してください' });
     if (!invoice.lines.length) return res.status(400).json({ error: '明細を1行以上入力してください' });
 
+    // 発行済みは保存済み PDF を返す（issue #95）。?reissue=1 で明示的に作り直す。
+    const reissue = String(req.query.reissue ?? '') === '1';
+    if (invoice.issued_pdf_key && !reissue) {
+      const stored = path.join(dataDir, invoice.issued_pdf_key);
+      if (fs.existsSync(stored)) {
+        return sendPdf(res, fs.readFileSync(stored), invoice.number, invoice.customer.name);
+      }
+    }
+
     const html = renderInvoiceHtml(invoice, getSettings(db));
     // ホストは localOnlyGuard で検証済みだが、<base href> へ渡す前に二重に固定する。
     const baseUrl = `http://${String(req.get('host'))}`;
     const pdf = await renderPdf(html, baseUrl);
-
-    if (invoice.status !== 'issued') setInvoiceStatus(db, id, 'issued');
-    const fileName = safeFileName(`請求書_${invoice.number}_${invoice.customer.name}.pdf`);
-    res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader(
-      'Content-Disposition',
-      `attachment; filename="invoice-${safeFileName(invoice.number)}.pdf"; filename*=UTF-8''${encodeURIComponent(fileName)}`,
-    );
-    res.setHeader('Content-Length', String(pdf.length));
-    res.end(pdf);
+    const hash = crypto.createHash('sha256').update(pdf).digest('hex');
+    const key = path.join('issued', String(id), `${hash}.pdf`);
+    const file = path.join(dataDir, key);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, pdf);
+    markIssuedLocal(db, id, { hash, key });
+    return sendPdf(res, pdf, invoice.number, invoice.customer.name);
   });
 
   // ローカル版は単一ユーザー・認証なし。React 側は認証ありの画面構成なので、

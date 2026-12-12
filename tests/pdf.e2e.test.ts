@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import crypto from 'node:crypto';
 import type { Server } from 'node:http';
 import type { DatabaseSync } from 'node:sqlite';
 import os from 'node:os';
@@ -148,4 +149,30 @@ describe('請求書PDF', () => {
     const response = await fetch(`${base}/api/invoices/${created.id}/pdf`, { method: 'POST' });
     expect(response.status).toBe(400);
   });
+
+  it('発行後に設定を変えても、再出力は発行時 PDF と一致する（issue #95）', async () => {
+    const invoice = await createTestInvoice([
+      { name: '作業', quantity_milli: 1000, unit_price: 10000, tax_rate: 10 },
+    ]);
+    const first = await fetch(`${base}/api/invoices/${invoice.id}/pdf`, { method: 'POST' });
+    expect(first.status).toBe(200);
+    const firstBytes = Buffer.from(await first.arrayBuffer());
+
+    // 発行後に発行元を変えても、保存済み PDF が返る。
+    await jsonRequest('/api/settings', {
+      method: 'PUT',
+      body: JSON.stringify({ company_name: '変更後の事務所', address: '東京都港区9-9-9' }),
+    });
+
+    const second = await fetch(`${base}/api/invoices/${invoice.id}/pdf`, { method: 'POST' });
+    expect(second.status).toBe(200);
+    const secondBytes = Buffer.from(await second.arrayBuffer());
+    expect(secondBytes.equals(firstBytes)).toBe(true);
+
+    const stored = await jsonRequest<{ status: string; issued_hash: string }>(`/api/invoices/${invoice.id}`, {
+      method: 'GET',
+    });
+    expect(stored.status).toBe('issued');
+    expect(stored.issued_hash).toBe(crypto.createHash('sha256').update(firstBytes).digest('hex'));
+  }, 60_000);
 });

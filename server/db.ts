@@ -48,7 +48,11 @@ CREATE TABLE IF NOT EXISTS invoices (
   customer_json TEXT NOT NULL,
   note TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
+  updated_at TEXT NOT NULL,
+  issued_at TEXT,
+  issued_by TEXT,
+  issued_hash TEXT,
+  issued_pdf_key TEXT
 );
 
 CREATE TABLE IF NOT EXISTS invoice_lines (
@@ -92,6 +96,19 @@ function addMissingColumns(db: DatabaseSync): void {
   const itemColumns = db.prepare('PRAGMA table_info(items)').all() as { name: string }[];
   if (!itemColumns.some((entry) => entry.name === 'tax_category')) {
     db.exec("ALTER TABLE items ADD COLUMN tax_category TEXT NOT NULL DEFAULT ''");
+  }
+  const invoiceColumns = db.prepare('PRAGMA table_info(invoices)').all() as { name: string }[];
+  if (!invoiceColumns.some((entry) => entry.name === 'issued_at')) {
+    db.exec('ALTER TABLE invoices ADD COLUMN issued_at TEXT');
+  }
+  if (!invoiceColumns.some((entry) => entry.name === 'issued_by')) {
+    db.exec('ALTER TABLE invoices ADD COLUMN issued_by TEXT');
+  }
+  if (!invoiceColumns.some((entry) => entry.name === 'issued_hash')) {
+    db.exec('ALTER TABLE invoices ADD COLUMN issued_hash TEXT');
+  }
+  if (!invoiceColumns.some((entry) => entry.name === 'issued_pdf_key')) {
+    db.exec('ALTER TABLE invoices ADD COLUMN issued_pdf_key TEXT');
   }
 }
 
