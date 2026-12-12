@@ -434,23 +434,9 @@ app.delete('/api/users/:id', async (c) => {
     return c.json({ error: '最後の管理者は削除できません' }, 400);
   }
   // 方針（issue #9）: ユーザーとそのデータを完全削除し、監査ログだけを残す。
-  const purged = await purgeUser(c.env.DB, c.env.ASSETS_KV, target, targetUser.email);
+  // 削除と監査は同じ batch で確定させる（issue #97）。失敗すればユーザーは残る。
+  const purged = await purgeUser(c.env.DB, c.env.ASSETS_KV, target, targetUser.email, admin.id);
   if (!purged) return c.json({ error: '最後の1人は削除できません' }, 400);
-  await repo.recordAudit(
-    c.env.DB,
-    admin.id,
-    { entity: 'user', entityId: target },
-    'delete',
-    { email: targetUser.email, role: targetUser.role },
-    {
-      invoices: purged.invoices,
-      invoiceLines: purged.invoiceLines,
-      customers: purged.customers,
-      items: purged.items,
-      assetsFailed: purged.assetsFailed,
-    },
-    admin.email,
-  );
   return c.json({ ok: true, users: await listUsers(c.env.DB), purge: purged });
 });
 
