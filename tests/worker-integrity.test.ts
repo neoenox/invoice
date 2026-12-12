@@ -448,4 +448,33 @@ describe('発行の原子化（issue #40）', () => {
     expect(after.note).toBe('別のタブ');
     expect(auditActions()).not.toContain('issue');
   });
+
+  it('同じ下書きを2回発行すると 2回目は InvoiceConflictError', async () => {
+    const invoice = await createDraft();
+    const before = await stored(invoice.id);
+    await markIssued(database, owner, invoice.id, { hash: 'a'.repeat(64), key: 'issued/1/a.pdf' }, before.revision ?? 1);
+
+    await expect(
+      markIssued(database, owner, invoice.id, { hash: 'b'.repeat(64), key: 'issued/1/b.pdf' }, before.revision ?? 1),
+    ).rejects.toBeInstanceOf(InvoiceConflictError);
+
+    const row = db.prepare('SELECT status, issued_hash FROM invoices WHERE id = ?').get(invoice.id) as {
+      status: string;
+      issued_hash: string;
+    };
+    expect(row.status).toBe('issued');
+    expect(row.issued_hash).toBe('a'.repeat(64));
+  });
+
+  it('同じ revision で同時に発行しても片方だけ成功する', async () => {
+    const invoice = await createDraft();
+    const before = await stored(invoice.id);
+
+    const results = await Promise.allSettled([
+      markIssued(database, owner, invoice.id, { hash: 'c'.repeat(64), key: 'issued/1/c.pdf' }, before.revision ?? 1),
+      markIssued(database, owner, invoice.id, { hash: 'd'.repeat(64), key: 'issued/1/d.pdf' }, before.revision ?? 1),
+    ]);
+
+    expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+  });
 });

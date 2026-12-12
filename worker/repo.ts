@@ -1040,6 +1040,7 @@ export async function markIssued(
   id: number,
   snapshot: { hash: string; key: string; actor?: string | null },
   expectedRevision?: number | null,
+  options: { requireDraft?: boolean } = {},
 ): Promise<void> {
   const before = await getInvoice(db, owner, id);
   const expected = expectedRevision ?? before?.revision ?? 1;
@@ -1061,7 +1062,7 @@ export async function markIssued(
       db
         .prepare(
           `UPDATE invoices SET status = 'issued', issued_at = ?, issued_by = ?, issued_hash = ?, issued_pdf_key = ?, updated_at = ?
-           WHERE id = ? AND owner_id = ? AND revision = ?`,
+           WHERE id = ? AND owner_id = ? AND revision = ?${options.requireDraft === false ? '' : " AND status = 'draft'"}`,
         )
         .bind(at, snapshot.actor ?? null, snapshot.hash, snapshot.key, at, id, owner, expected),
       audit,

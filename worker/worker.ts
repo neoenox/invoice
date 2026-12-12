@@ -910,7 +910,10 @@ app.post('/api/invoices/:id/pdf', async (c) => {
     await c.env.ASSETS_KV.put(key, pdf);
     try {
       // 描画前に読んだ revision を渡す。描画中に更新されていたら発行しない（issue #40）。
-      await repo.markIssued(c.env.DB, owner, id, { hash, key, actor: await actorEmail(c) }, invoice.revision ?? 1);
+      // 通常発行は「下書きのときだけ」を条件にし、同じ下書きの二重発行を片方だけにする（issue #96）。
+      await repo.markIssued(c.env.DB, owner, id, { hash, key, actor: await actorEmail(c) }, invoice.revision ?? 1, {
+        requireDraft: invoice.status !== 'issued' && !reissue,
+      });
     } catch (error) {
       // 発行できなかった PDF は残さない（KV の孤児を回収する）。
       await c.env.ASSETS_KV.delete(key);
