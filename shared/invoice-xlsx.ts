@@ -313,8 +313,19 @@ export function invoiceXlsxSpec(invoice: Invoice, settings: Settings): SheetSpec
   for (const group of totals.taxGroups) {
     if (group.rate > 0) rightLines.push({ label: `消費税（${group.rate}%）`, amount: group.tax, grand: false });
   }
-  const taxFree = totals.taxGroups.find((group) => group.rate === 0);
-  if (taxFree) rightLines.push({ label: '非課税対象', amount: taxFree.base, grand: false });
+  // 0% は PDF と同じく税区分ごとに対価額を出す（非課税 / 不課税 / 免税 / 対象外）。
+  const taxFreeByCategory = new Map<string, number>();
+  for (const line of invoice.lines) {
+    if (line.tax_rate !== 0) continue;
+    const category = line.tax_category || '非課税';
+    taxFreeByCategory.set(
+      category,
+      (taxFreeByCategory.get(category) ?? 0) + lineAmount(line.quantity_milli, line.unit_price),
+    );
+  }
+  for (const [category, base] of taxFreeByCategory) {
+    rightLines.push({ label: `${category}対象`, amount: base, grand: false });
+  }
   rightLines.push({ label: '合計（税込）', amount: totals.total, grand: true });
 
   const rightRows = rightLines.map((line) => ({
