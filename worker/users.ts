@@ -1,4 +1,5 @@
 import type { D1Database } from '@cloudflare/workers-types';
+import { userDeletionAuditStatement, withAuditLease } from './repo';
 
 /**
  * パスワードの保存形式。
@@ -223,29 +224,42 @@ export async function deleteUserAssets(kv: KVAssetsLike, ownerId: number): Promi
  * 逆順なら D1 が失敗しても何も失われない。KV の削除が失敗した場合は、D1 は既に消えて
  * いるので、失敗キーを返して孤児を応答と監査ログで分かるようにする（キーは owner id の
  * 接頭辞で決まるので、あとから同じ操作で掃除できる）。
+ *
+ * 削除の監査ログは同じ batch に入れる（issue #97）。`actor`（操作した管理者の id）を渡すと
+ * その人の鎖に記録し、監査 INSERT が失敗すればユーザーもデータも消えない。監査リースは
+ * 操作する側（actor）で取り、削除対象のリースは batch の中で掃除する。
  */
 export async function purgeUser(
   db: D1Database,
   kv: KVAssetsLike,
   id: number,
   email: string,
+  actor?: number | null,
 ): Promise<(UserDataCounts & { assetsFailed: string[] }) | null> {
   if ((await userCount(db)) <= 1) return null;
-  const counts = await userDataCounts(db, id);
-  await db.batch([
-    db
-      .prepare('DELETE FROM invoice_lines WHERE invoice_id IN (SELECT id FROM invoices WHERE owner_id = ?)')
-      .bind(id),
-    db.prepare('DELETE FROM invoices WHERE owner_id = ?').bind(id),
-    db.prepare('DELETE FROM customers WHERE owner_id = ?').bind(id),
-    db.prepare('DELETE FROM items WHERE owner_id = ?').bind(id),
-    db.prepare('DELETE FROM user_settings WHERE user_id = ?').bind(id),
-    db.prepare('DELETE FROM users WHERE id = ?').bind(id),
-    db.prepare('DELETE FROM login_failures WHERE email = ?').bind(normalizeEmail(email)),
-    db.prepare('DELETE FROM audit_lease WHERE owner_id = ?').bind(id),
-  ]);
-  const assetsFailed = await deleteUserAssets(kv, id);
-  return { ...counts, assetsFailed };
+  return withAuditLease(db, actor ?? id, async () => {
+    const counts = await userDataCounts(db, id);
+    // 監査の「誰が」は操作した管理者（削除対象の行は消えるので、後から引けない）。
+    const operatorEmail = actor ? (await userById(db, actor))?.email ?? null : null;
+    const audit = actor
+      ? await userDeletionAuditStatement(db, actor, id, { email, ...counts }, operatorEmail)
+      : null;
+    await db.batch([
+      db
+        .prepare('DELETE FROM invoice_lines WHERE invoice_id IN (SELECT id FROM invoices WHERE owner_id = ?)')
+        .bind(id),
+      db.prepare('DELETE FROM invoices WHERE owner_id = ?').bind(id),
+      db.prepare('DELETE FROM customers WHERE owner_id = ?').bind(id),
+      db.prepare('DELETE FROM items WHERE owner_id = ?').bind(id),
+      db.prepare('DELETE FROM user_settings WHERE user_id = ?').bind(id),
+      db.prepare('DELETE FROM users WHERE id = ?').bind(id),
+      db.prepare('DELETE FROM login_failures WHERE email = ?').bind(normalizeEmail(email)),
+      db.prepare('DELETE FROM audit_lease WHERE owner_id = ?').bind(id),
+      ...(audit ? [audit] : []),
+    ]);
+    const assetsFailed = await deleteUserAssets(kv, id);
+    return { ...counts, assetsFailed };
+  });
 }
 
 export async function createUser(

@@ -323,6 +323,23 @@ describe('invoiceXlsxSpec', () => {
     expect(cells.get('A15')?.text).toBe('お振込先');
     expect(cells.get('A16')?.text).toBe('みずほ銀行 本店 普通 1234567');
   });
+
+  it('0% は税区分ごとに対価額を出す（PDF と同じ）', () => {
+    const lines: InvoiceLine[] = [
+      { item_id: null, name: '非課税A', quantity_milli: 1000, unit: '式', unit_price: 100, tax_rate: 0, tax_category: '非課税' },
+      { item_id: null, name: '免税B', quantity_milli: 1000, unit: '式', unit_price: 200, tax_rate: 0, tax_category: '免税' },
+      { item_id: null, name: '不課税C', quantity_milli: 1000, unit: '式', unit_price: 300, tax_rate: 0, tax_category: '不課税' },
+    ];
+    const invoice = { ...INVOICE, lines, note: '', totals: computeTotals(lines) };
+    const cells = cellsOf(partOf(build(invoice), 'xl/worksheets/sheet1.xml'));
+
+    // 明細3行（13-15）→ 16 空行 → 17 小計 → 18-20 区分 → 21 合計
+    expect([cells.get('G17')?.text, cells.get('H17')?.number]).toEqual(['小計', 600]);
+    expect([cells.get('G18')?.text, cells.get('H18')?.number]).toEqual(['非課税対象', 100]);
+    expect([cells.get('G19')?.text, cells.get('H19')?.number]).toEqual(['免税対象', 200]);
+    expect([cells.get('G20')?.text, cells.get('H20')?.number]).toEqual(['不課税対象', 300]);
+    expect([cells.get('G21')?.text, cells.get('H21')?.number]).toEqual(['合計（税込）', 600]);
+  });
 });
 
 describe('createStyledXlsx + invoiceXlsxSpec', () => {

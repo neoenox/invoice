@@ -25,6 +25,8 @@ const PASSWORD = 'Zx9-torikae-2026';
 const PNG = `data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==`;
 const JPEG = `data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AVN//2Q==`;
 
+const PNG2 = `data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==`;
+
 type SQLValue = string | number | bigint | null | Uint8Array;
 
 let failUpdateSettings = false;
@@ -123,33 +125,57 @@ async function storedLogo(): Promise<string | null> {
   return settings.logo_file;
 }
 
-describe('ロゴの差し替えと削除（KV/D1 の順序）', () => {
+/** 画像を1つ保存し、D1 に入ったファイル名を返す。 */
+async function seedLogo(data: string = PNG): Promise<string> {
+  const response = await request('/api/settings', 'PUT', { company_name: 'テスト', logo_data_url: data });
+  expect(response.status).toBe(200);
+  const name = await storedLogo();
+  expect(name).not.toBeNull();
+  return name!;
+}
+
+describe('ロゴの差し替えと削除（KV/D1 の順序・#100）', () => {
   it('D1 の更新が失敗したら、新しい画像を片付けて旧画像を残す', async () => {
-    expect((await request('/api/settings', 'PUT', { company_name: 'テスト', logo_data_url: PNG })).status).toBe(200);
-    expect(images.has(logoKey('logo.png'))).toBe(true);
+    const oldName = await seedLogo();
 
     failUpdateSettings = true;
     const response = await request('/api/settings', 'PUT', { company_name: 'テスト', logo_data_url: JPEG });
 
     expect(response.status).toBe(500);
-    expect(images.has(logoKey('logo.png'))).toBe(true);
-    expect(images.has(logoKey('logo.jpg'))).toBe(false);
-    expect(await storedLogo()).toBe('logo.png');
+    expect(await storedLogo()).toBe(oldName);
+    expect([...images.keys()]).toEqual([logoKey(oldName)]);
   });
 
   it('差し替えが成功したら、D1 を新しい画像に切り替えてから旧画像を消す', async () => {
-    await request('/api/settings', 'PUT', { company_name: 'テスト', logo_data_url: PNG });
+    const oldName = await seedLogo();
 
     const response = await request('/api/settings', 'PUT', { company_name: 'テスト', logo_data_url: JPEG });
 
     expect(response.status).toBe(200);
-    expect(await storedLogo()).toBe('logo.jpg');
-    expect(images.has(logoKey('logo.jpg'))).toBe(true);
-    expect(images.has(logoKey('logo.png'))).toBe(false);
+    const newName = (await storedLogo())!;
+    expect(newName).not.toBe(oldName);
+    expect(images.has(logoKey(newName))).toBe(true);
+    expect(images.has(logoKey(oldName))).toBe(false);
+  });
+
+  it('同じ拡張子の差し替えでも、D1 失敗時に旧画像が残る', async () => {
+    const oldName = await seedLogo(PNG);
+
+    failUpdateSettings = true;
+    expect((await request('/api/settings', 'PUT', { company_name: 'テスト', logo_data_url: PNG2 })).status).toBe(500);
+    expect(await storedLogo()).toBe(oldName);
+    expect([...images.keys()]).toEqual([logoKey(oldName)]);
+
+    failUpdateSettings = false;
+    expect((await request('/api/settings', 'PUT', { company_name: 'テスト', logo_data_url: PNG2 })).status).toBe(200);
+    const newName = (await storedLogo())!;
+    expect(newName).not.toBe(oldName);
+    expect(images.has(logoKey(newName))).toBe(true);
+    expect(images.has(logoKey(oldName))).toBe(false);
   });
 
   it('削除は D1 を先に外し、KV の削除失敗は孤児として残す', async () => {
-    await request('/api/settings', 'PUT', { company_name: 'テスト', logo_data_url: PNG });
+    const oldName = await seedLogo();
 
     failDelete = true;
     const response = await request('/api/settings', 'PUT', { company_name: 'テスト', logo_data_url: null });
@@ -157,6 +183,6 @@ describe('ロゴの差し替えと削除（KV/D1 の順序）', () => {
     expect(response.status).toBe(200);
     expect(await storedLogo()).toBeNull();
     // D1 は参照していないので、KV に残っていても実害はない（孤児）。
-    expect(images.has(logoKey('logo.png'))).toBe(true);
+    expect(images.has(logoKey(oldName))).toBe(true);
   });
 });

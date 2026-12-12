@@ -268,12 +268,14 @@ describe('ユーザー削除', () => {
     expect(audits.some((row) => row.owner_id === 2 && row.action === 'approve')).toBe(true);
     const deletion = audits.find((row) => row.action === 'delete');
     expect(deletion).toMatchObject({ owner_id: 1, entity: 'user', entity_id: 2 });
+    // 監査は削除と同じ batch（issue #97）なので、batch の後にしか分からない assetsFailed は含めない。
+    // 残骸のキーは応答（`purge.assetsFailed`）で分かる。
     expect(JSON.parse(deletion?.after_json ?? '{}')).toMatchObject({
+      email: 'target@example.com',
       invoices: 1,
       invoiceLines: 1,
       customers: 1,
       items: 1,
-      assetsFailed: [],
     });
   });
 

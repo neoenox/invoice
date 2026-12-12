@@ -224,18 +224,59 @@ export function createInvoice(db: DatabaseSync, issueDate = todayISO()): Invoice
   return getInvoice(db, Number(result.lastInsertRowid))!;
 }
 
+/** 発行済みの請求書を内容変更して保存しようとしたときのエラー（ローカル版）。 */
+export class InvoiceLockedError extends Error {
+  constructor() {
+    super('発行済みの請求書は変更できません。訂正する場合は複製してください。');
+    this.name = 'InvoiceLockedError';
+  }
+}
+
+/** 発行済みの no-op 判定に使う内容（status は含めない）。 */
+function invoiceContent(value: Invoice | InvoiceInput): string {
+  return JSON.stringify([
+    value.number,
+    value.issue_date,
+    value.due_date,
+    [
+      value.customer.name,
+      value.customer.department,
+      value.customer.honorific,
+      value.customer.postal_code,
+      value.customer.address,
+      value.customer.email,
+    ],
+    value.note,
+    value.lines.map((line) => [
+      line.item_id ?? null,
+      line.name,
+      line.quantity_milli,
+      line.unit,
+      line.unit_price,
+      line.tax_rate,
+      line.tax_category ?? '',
+    ]),
+  ]);
+}
+
 export function saveInvoice(db: DatabaseSync, id: number, input: InvoiceInput): Invoice {
+  const before = getInvoice(db, id);
+  // 発行済みは内容を変えられない（同一内容の保存は PDF 後の自動保存として通す）。
+  // status はクライアントの値を保存しない（発行は PDF エンドポイントだけが行う）。
+  if (before?.status === 'issued') {
+    if (invoiceContent(before) !== invoiceContent(input)) throw new InvoiceLockedError();
+    return before;
+  }
   const now = new Date().toISOString();
   db.exec('BEGIN');
   try {
     db.prepare(
-      `UPDATE invoices SET number = ?, issue_date = ?, due_date = ?, status = ?, customer_json = ?, note = ?, updated_at = ?
+      `UPDATE invoices SET number = ?, issue_date = ?, due_date = ?, customer_json = ?, note = ?, updated_at = ?
        WHERE id = ?`,
     ).run(
       input.number,
       input.issue_date,
       input.due_date,
-      input.status,
       JSON.stringify(input.customer),
       input.note,
       now,

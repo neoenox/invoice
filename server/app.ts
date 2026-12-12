@@ -35,6 +35,7 @@ import {
   exportRows,
   getInvoice,
   getSettings,
+  InvoiceLockedError,
   listCustomers,
   listInvoices,
   listItems,
@@ -285,6 +286,9 @@ export function createApp(dataDir: string): AppContext {
     try {
       res.json(saveInvoice(db, id, input));
     } catch (error) {
+      if (error instanceof InvoiceLockedError) {
+        return res.status(409).json({ error: error.message });
+      }
       if (String(error).includes('UNIQUE')) {
         return res.status(409).json({ error: `請求書番号 ${input.number} は既に使われています` });
       }
