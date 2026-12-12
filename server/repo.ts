@@ -21,6 +21,10 @@ interface InvoiceRow {
   note: string;
   created_at: string;
   updated_at: string;
+  issued_at: string | null;
+  issued_by: string | null;
+  issued_hash: string | null;
+  issued_pdf_key: string | null;
 }
 
 interface LineRow {
@@ -184,6 +188,10 @@ function toInvoice(row: InvoiceRow, lines: InvoiceLine[]): Invoice {
     lines,
     created_at: row.created_at,
     updated_at: row.updated_at,
+    issued_at: row.issued_at ?? null,
+    issued_by: row.issued_by ?? null,
+    issued_hash: row.issued_hash ?? null,
+    issued_pdf_key: row.issued_pdf_key ?? null,
     totals: computeTotals(lines),
   };
 }
@@ -356,6 +364,21 @@ export function deleteInvoice(db: DatabaseSync, id: number): boolean {
 
 export function setInvoiceStatus(db: DatabaseSync, id: number, status: string): void {
   db.prepare('UPDATE invoices SET status = ?, updated_at = ? WHERE id = ?').run(status, new Date().toISOString(), id);
+}
+
+export interface IssuedSnapshot {
+  hash: string;
+  key: string;
+  actor?: string | null;
+}
+
+/** 発行済みにし、発行時点の PDF ハッシュ・保存キー・日時を残す（issue #95）。 */
+export function markIssuedLocal(db: DatabaseSync, id: number, snapshot: IssuedSnapshot): void {
+  const at = new Date().toISOString();
+  db.prepare(
+    `UPDATE invoices SET status = 'issued', issued_at = ?, issued_by = ?, issued_hash = ?, issued_pdf_key = ?, updated_at = ?
+     WHERE id = ?`,
+  ).run(at, snapshot.actor ?? null, snapshot.hash, snapshot.key, at, id);
 }
 
 export function listInvoices(db: DatabaseSync, query: string, status: string): InvoiceSummary[] {
