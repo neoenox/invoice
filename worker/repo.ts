@@ -917,6 +917,7 @@ function invoiceContent(input: InvoiceInput): string {
       line.unit,
       line.unit_price,
       line.tax_rate,
+      line.tax_category ?? '',
     ]),
   ]);
 }

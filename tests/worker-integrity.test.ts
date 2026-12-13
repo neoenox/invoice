@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Invoice, InvoiceInput } from '../shared/types';
 import type { Env } from '../worker/env';
 import { sessionCookie } from '../worker/gate';
-import { InvoiceConflictError, getInvoice, markIssued, saveInvoice, verifyAuditChain } from '../worker/repo';
+import { InvoiceConflictError, InvoiceLockedError, getInvoice, markIssued, saveInvoice, verifyAuditChain } from '../worker/repo';
 import { createFirstAdmin } from '../worker/users';
 import { app } from '../worker/worker';
 
@@ -476,5 +476,47 @@ describe('発行の原子化（issue #40）', () => {
     ]);
 
     expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+  });
+});
+
+describe('発行済みの税区分（#108）', () => {
+  it('tax_category だけの変更でも InvoiceLockedError', async () => {
+    const invoice = await createDraft();
+    const line = {
+      item_id: null,
+      name: '送料',
+      quantity_milli: 1000,
+      unit: '式',
+      unit_price: 800,
+      tax_rate: 0,
+      tax_category: '非課税',
+    };
+    const saved = await saveInvoice(
+      database,
+      owner,
+      invoice.id,
+      invoiceInput(invoice, { customer: CUSTOMER, lines: [line] }),
+      null,
+      invoice.revision ?? 1,
+    );
+    await markIssued(
+      database,
+      owner,
+      invoice.id,
+      { hash: 'e'.repeat(64), key: 'issued/1/e.pdf' },
+      saved.revision ?? 1,
+    );
+    const issued = await stored(invoice.id);
+
+    await expect(
+      saveInvoice(
+        database,
+        owner,
+        invoice.id,
+        invoiceInput(issued, { customer: CUSTOMER, lines: [{ ...line, tax_category: '免税' }] }),
+        null,
+        issued.revision ?? 1,
+      ),
+    ).rejects.toBeInstanceOf(InvoiceLockedError);
   });
 });
