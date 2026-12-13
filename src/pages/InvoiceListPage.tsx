@@ -242,9 +242,13 @@ export function InvoiceListPage({ go }: { go: (hash: string) => void }) {
                 <button type="button" className="btn btn-small" onClick={() => duplicate(row.id)}>
                   複製
                 </button>
-                <button type="button" className="btn btn-small btn-danger" onClick={() => remove(row)}>
-                  削除
-                </button>
+                {/* 発行済みは証憑なので消せない（訂正は複製。issue #119）。
+                    サーバーも 409 で拒否するが、押せないようにしておく。 */}
+                {row.status !== 'issued' && (
+                  <button type="button" className="btn btn-small btn-danger" onClick={() => remove(row)}>
+                    削除
+                  </button>
+                )}
               </td>
             </tr>
           ))}

@@ -948,6 +948,9 @@ app.onError((error, c) => {
   if (error instanceof PdfUnavailableError) return c.json({ error: error.message }, 503);
   // 監査鎖の取り合いが続いた場合はやり直しを促す（issue #42）。
   if (error instanceof repo.AuditLeaseBusyError) return c.json({ error: error.message }, 409);
+  // 発行済みの請求書への変更・削除は 409（issue #6 / #119）。
+  // 各ルートで個別に捕まえず、ここで一度だけ変換する。
+  if (error instanceof repo.InvoiceLockedError) return c.json({ error: error.message }, 409);
   // 既知の一意制約違反は 409（エラー文にはテーブル名・制約名が入るので返さない）。
   if (repo.isUniqueViolation(error)) return c.json({ error: '同じ内容が既に登録されています' }, 409);
   // 詳細（SQL・スキーマ・制約名）はログにだけ残し、応答は汎用文言にする（issue #22）。
