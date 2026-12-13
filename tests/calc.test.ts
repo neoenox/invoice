@@ -7,6 +7,7 @@ import {
   monthEnd,
   nextInvoiceNumber,
   parseQuantity,
+  todayISO,
 } from '../shared/calc';
 
 describe('lineAmount', () => {
@@ -75,6 +76,26 @@ describe('表示', () => {
 });
 
 describe('日付', () => {
+  it('今日は日本時間で決める（UTC の Workers でも前日にならない）', () => {
+    // 本番（Workers）は UTC で動く。ホストの TZ に左右されないよう UTC に固定して確かめる。
+    // 旧実装（ローカル時刻）だと、この状態で 15:30Z が前日になる。
+    const original = process.env.TZ;
+    process.env.TZ = 'UTC';
+    try {
+      // 2026-12-12T15:30Z は JST の 2026-12-13 00:30。
+      expect(todayISO(new Date('2026-12-12T15:30:00Z'))).toBe('2026-12-13');
+      // JST の 2026-12-12 23:59（= 14:59Z）はまだ 12日。
+      expect(todayISO(new Date('2026-12-12T14:59:00Z'))).toBe('2026-12-12');
+      // 年跨ぎ: 2026-12-31T15:00Z は JST の 2027-01-01 00:00。
+      expect(todayISO(new Date('2026-12-31T15:00:00Z'))).toBe('2027-01-01');
+      // うるう日もそのまま。
+      expect(todayISO(new Date('2028-02-28T15:00:00Z'))).toBe('2028-02-29');
+    } finally {
+      if (original === undefined) delete process.env.TZ;
+      else process.env.TZ = original;
+    }
+  });
+
   it('翌月末を返す', () => {
     expect(monthEnd('2026-01-15', 1)).toBe('2026-02-28');
     expect(monthEnd('2026-01-31', 1)).toBe('2026-02-28');
