@@ -208,6 +208,54 @@ describe('請求書エディタ（実ブラウザ）', () => {
     await page.close();
   }, 60_000);
 
+  it('300行の上限では行を複製できない（#111）', async () => {
+    // 上限ちょうどの明細を持つ下書きを API で作る。
+    const created = await jsonRequest<{ id: number; number: string }>('/api/invoices', { method: 'POST' });
+    const lines = Array.from({ length: 300 }, (_, index) => ({
+      item_id: null,
+      name: `行${index + 1}`,
+      quantity_milli: 1000,
+      unit: '式',
+      unit_price: 100,
+      tax_rate: 10,
+    }));
+    await jsonRequest(`/api/invoices/${created.id}`, {
+      method: 'PUT',
+      body: JSON.stringify({
+        number: created.number,
+        issue_date: '2026-12-08',
+        due_date: '2027-01-31',
+        status: 'draft',
+        customer: { name: '上限テスト商事', department: '', honorific: '御中', postal_code: '', address: '', email: '' },
+        note: '',
+        lines,
+      }),
+    });
+
+    const page = await open(`#/invoices/${created.id}`);
+    await page.waitForSelector('tbody tr', { timeout: 20_000 });
+
+    const before = await page.$$eval('tbody tr', (rows) => rows.length);
+    expect(before).toBe(300);
+
+    // 1行目の複製ボタンを押しても増えない（ボタンは押せるが上限で弾く）。
+    await page.evaluate(() => {
+      const button = document.querySelector('tbody tr button[aria-label$="行目を複製"]');
+      (button as HTMLButtonElement | undefined)?.click();
+    });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(await page.$$eval('tbody tr', (rows) => rows.length)).toBe(300);
+
+    // 行の追加も無効になっている。
+    const addDisabled = await page.evaluate(() => {
+      const buttons = Array.from(document.querySelectorAll('button'));
+      const add = buttons.find((button) => (button.textContent ?? '').includes('行を追加'));
+      return (add as HTMLButtonElement | undefined)?.disabled ?? null;
+    });
+    expect(addDisabled).toBe(true);
+    await page.close();
+  }, 60_000);
+
   it('発行直後に余計な保存が走らない（#127）', async () => {
     // このテスト専用の下書きを API で作り、発行まで進める（他のテストの下書きを消費しない）。
     const created = await jsonRequest<{ id: number; number: string }>('/api/invoices', { method: 'POST' });

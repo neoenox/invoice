@@ -318,6 +318,8 @@ export function InvoiceEditorPage({ id }: { id: number }) {
   const duplicateLine = (index: number) =>
     setDraft((current) => {
       if (!current) return current;
+      // 複製でも 300 行の上限を超えない（issue #111。サーバーも 400 で拒否する）。
+      if (current.lines.length >= MAX_LINES) return current;
       const line = current.lines[index];
       if (!line) return current;
       const lines = [...current.lines];
