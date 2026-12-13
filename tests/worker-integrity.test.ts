@@ -140,6 +140,9 @@ beforeEach(async () => {
   owner = (await createFirstAdmin(database, PASSWORD_PEPPER, EMAIL, PASSWORD))!;
   const context = { env: { SESSION_SECRET } } as unknown as Context<{ Bindings: Env }>;
   cookie = (await sessionCookie(context, owner)).split(';')[0] ?? '';
+  // 発行元の会社名が空だと発行できない（issue #109）。
+  // この file は監査ログの行数を数えるので、API ではなく直接入れて監査を増やさない。
+  db.prepare("INSERT OR REPLACE INTO user_settings (user_id, company_name) VALUES (?, 'テスト事務所')").run(owner);
 });
 
 afterEach(() => {

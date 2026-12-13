@@ -873,6 +873,10 @@ app.post('/api/invoices/:id/pdf', async (c) => {
   }
 
   const settings = await repo.getSettings(c.env.DB, owner);
+  // 発行元の会社名が空だと、誰が発行したか分からない証憑になる（issue #109）。
+  if (!settings.company_name.trim()) {
+    return c.json({ error: '発行元の会社名を設定してください（設定 → 発行元）' }, 400);
+  }
   const [logoUrl, hankoUrl] = await Promise.all([
     settings.logo_file ? imageDataUrl(c.env, owner, settings.logo_file) : Promise.resolve(null),
     settings.hanko_file ? imageDataUrl(c.env, owner, settings.hanko_file) : Promise.resolve(null),

@@ -79,6 +79,8 @@ beforeEach(async () => {
   const owner = (await createFirstAdmin(database, PASSWORD_PEPPER, 'admin@example.com', PASSWORD))!;
   const context = { env: { SESSION_SECRET } } as unknown as Context<{ Bindings: Env }>;
   cookie = (await sessionCookie(context, owner)).split(';')[0] ?? '';
+  // 発行元の会社名が空だと発行できない（issue #109）。通常のテストは設定済みで始める。
+  await request('/api/settings', { method: 'PUT', body: JSON.stringify({ company_name: 'テスト事務所' }) });
 });
 
 afterEach(() => {
@@ -194,6 +196,21 @@ describe('発行時のスナップショット', () => {
       action: string;
     }[];
     expect(actions.filter((row) => row.action === 'issue').length).toBe(2);
+  });
+
+  it('発行元の会社名が空なら発行しない（#109）', async () => {
+    await request('/api/settings', { method: 'PUT', body: JSON.stringify({ company_name: '' }) });
+    const invoice = await readyInvoice();
+
+    const response = await request(`/api/invoices/${invoice.id}/pdf`, { method: 'POST' });
+
+    expect(response.status).toBe(400);
+    expect(((await response.json()) as { error: string }).error).toContain('会社名');
+    // 描画まで進んでいない（無料枠も消費しない）。
+    expect(renderState.count).toBe(0);
+    const row = invoiceRow(invoice.id);
+    expect(row.status).toBe('draft');
+    expect(row.issued_pdf_key).toBeNull();
   });
 
   it('宛名が空なら発行しない', async () => {
