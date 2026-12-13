@@ -750,7 +750,7 @@ app.get('/api/invoices/export.xlsx', async (c) => {
   );
 
   const rows: XlsxCell[][] = [
-    ['請求書番号', '顧客名', '発行日', '支払期限', '状態', '品目', '数量', '単位', '単価', '金額', '税率(%)'],
+    ['請求書番号', '顧客名', '発行日', '支払期限', '状態', '品目', '数量', '単位', '単価', '金額', '税率(%)', '税区分'],
   ];
   for (const row of exported) {
     rows.push([
@@ -765,6 +765,8 @@ app.get('/api/invoices/export.xlsx', async (c) => {
       row.unit_price,
       row.amount,
       row.tax_rate,
+      // 0% のときだけ区分を持つ（8/10% は空）。CSV と同じ規則（issue #126）。
+      row.tax_rate === 0 ? row.tax_category || '非課税' : '',
     ]);
   }
 
