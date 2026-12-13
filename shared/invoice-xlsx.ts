@@ -1,4 +1,4 @@
-import { computeTotals, formatDateJa, formatQuantity, lineAmount } from './calc';
+import { computeTotals, formatDateJa, formatMoney, formatQuantity, lineAmount } from './calc';
 import type { Invoice, InvoiceLine, Settings } from './types';
 import type { CellStyle, SheetRow, SheetSpec, StyledCell, XlsxCell } from './xlsx';
 
@@ -264,7 +264,11 @@ export function invoiceXlsxSpec(invoice: Invoice, settings: Settings): SheetSpec
     bandCell('ご請求金額', { font: { size: 10, color: MUTED }, align: 'left' }),
     bandCell(null),
     bandCell(null),
-    bandCell('（税込）', { font: { size: 8, color: FAINT }, align: 'right' }),
+    // 税抜併記のときは、税込の隣に「税抜 ¥100,000」を小さく並べる。
+    bandCell(
+      settings.show_net_amount ? `（税込）税抜 ¥${formatMoney(totals.subtotal)}` : '（税込）',
+      { font: { size: 8, color: FAINT }, align: 'right' },
+    ),
     bandCell(null),
     bandCell(null),
     bandCell(totals.total, { font: { bold: true, size: 18 }, align: 'right', numFmt: MONEY_FORMAT }),

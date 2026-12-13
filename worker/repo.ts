@@ -66,6 +66,7 @@ const EMPTY_SETTINGS: Settings = {
   registration_no: '',
   bank_info: '',
   default_note: '',
+  show_net_amount: 0,
   logo_file: null,
   hanko_file: null,
 };
@@ -81,6 +82,7 @@ export async function getSettings(db: D1Database, owner: number): Promise<Settin
     registration_no: row.registration_no,
     bank_info: row.bank_info,
     default_note: row.default_note,
+    show_net_amount: row.show_net_amount ?? 0,
     logo_file: row.logo_file ?? null,
     hanko_file: row.hanko_file ?? null,
   };
@@ -108,6 +110,7 @@ export async function updateSettings(
       registration_no: patch.registration_no ?? before.registration_no,
       bank_info: patch.bank_info ?? before.bank_info,
       default_note: patch.default_note ?? before.default_note,
+      show_net_amount: patch.show_net_amount ?? before.show_net_amount,
       logo_file: patch.logo_file !== undefined ? patch.logo_file : before.logo_file,
       hanko_file: patch.hanko_file !== undefined ? patch.hanko_file : before.hanko_file,
     };
@@ -136,7 +139,8 @@ export async function updateSettings(
              email = COALESCE(?, email),
              registration_no = COALESCE(?, registration_no),
              bank_info = COALESCE(?, bank_info),
-             default_note = COALESCE(?, default_note)
+             default_note = COALESCE(?, default_note),
+             show_net_amount = COALESCE(?, show_net_amount)
            WHERE user_id = ?`,
         )
         .bind(
@@ -147,6 +151,7 @@ export async function updateSettings(
           patch.registration_no ?? null,
           patch.bank_info ?? null,
           patch.default_note ?? null,
+          patch.show_net_amount ?? null,
           owner,
         ),
       ...images,

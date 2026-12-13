@@ -750,6 +750,46 @@ describe('未保存の保護（実ブラウザ）', () => {
     await page.close();
   }, 60_000);
 
+  it('税抜併記のトグルは保存され、再読み込み後も残る（実ブラウザ）', async () => {
+    const page = await open('#/settings');
+    const toggle = await page.waitForSelector('.settings-form input[type="checkbox"]', { timeout: 15_000 });
+    if (!toggle) {
+      throw new Error('税抜併記のトグルが見つかりません');
+    }
+    // 既定はオフ。
+    expect(await (await toggle.getProperty('checked')).jsonValue()).toBe(false);
+
+    // 追従バーが重なる位置なので、座標クリックではなく DOM の click を使う。
+    await page.$eval('.settings-form input[type="checkbox"]', (element) => (element as HTMLInputElement).click());
+    await page.waitForFunction(
+      () => (document.querySelector('.settings-savebar-state')?.textContent ?? '').includes('未保存'),
+      { timeout: 10_000 },
+    );
+    await page.click('.page-head button.btn-primary');
+    await page.waitForFunction(
+      () => (document.querySelector('.ok')?.textContent ?? '').includes('設定を保存しました'),
+      { timeout: 15_000 },
+    );
+
+    // サーバーに 1 で保存され、開き直してもチェックが入っている。
+    const settings = await jsonRequest<{ show_net_amount: number }>('/api/settings', { method: 'GET' });
+    expect(settings.show_net_amount).toBe(1);
+
+    await page.reload();
+    const reopened = await page.waitForSelector('.settings-form input[type="checkbox"]', { timeout: 15_000 });
+    expect(await (await reopened!.getProperty('checked')).jsonValue()).toBe(true);
+
+    // 後続のテストに影響しないよう戻す。
+    await page.$eval('.settings-form input[type="checkbox"]', (element) => (element as HTMLInputElement).click());
+    expect(await (await reopened!.getProperty('checked')).jsonValue()).toBe(false);
+    await page.click('.page-head button.btn-primary');
+    await page.waitForFunction(
+      () => (document.querySelector('.ok')?.textContent ?? '').includes('設定を保存しました'),
+      { timeout: 15_000 },
+    );
+    await page.close();
+  }, 60_000);
+
   it('顧客のキャンセルは未保存の変更を確認する', async () => {
     const page = await open('#/customers');
     await page.setViewport({ width: 1280, height: 900 });

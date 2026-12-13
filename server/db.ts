@@ -12,6 +12,7 @@ CREATE TABLE IF NOT EXISTS settings (
   registration_no TEXT NOT NULL DEFAULT '',
   bank_info TEXT NOT NULL DEFAULT '',
   default_note TEXT NOT NULL DEFAULT '',
+  show_net_amount INTEGER NOT NULL DEFAULT 0,
   logo_file TEXT,
   hanko_file TEXT
 );
@@ -109,6 +110,10 @@ function addMissingColumns(db: DatabaseSync): void {
   }
   if (!invoiceColumns.some((entry) => entry.name === 'issued_pdf_key')) {
     db.exec('ALTER TABLE invoices ADD COLUMN issued_pdf_key TEXT');
+  }
+  const settingsColumns = db.prepare('PRAGMA table_info(settings)').all() as { name: string }[];
+  if (!settingsColumns.some((entry) => entry.name === 'show_net_amount')) {
+    db.exec('ALTER TABLE settings ADD COLUMN show_net_amount INTEGER NOT NULL DEFAULT 0');
   }
 }
 

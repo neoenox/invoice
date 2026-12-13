@@ -140,6 +140,7 @@ export function renderInvoiceHtml(invoice: InvoiceInput, settings: Settings, opt
   .amount .label { font-size: 12px; color: #3d4652; letter-spacing: 0.08em; }
   .amount .value { font-size: 30px; font-weight: 700; letter-spacing: 0.02em; }
   .amount .taxnote { font-size: 11px; color: #5c6673; }
+  .amount .net { font-size: 12px; color: #3d4652; border-left: 1px solid #c9cfd8; padding-left: 14px; }
 
   table.lines { width: 100%; border-collapse: collapse; margin-top: 20px; font-size: 12px; }
   table.lines thead { display: table-header-group; }
@@ -205,6 +206,7 @@ export function renderInvoiceHtml(invoice: InvoiceInput, settings: Settings, opt
     <span class="label">ご請求金額</span>
     <span class="value">¥${formatMoney(totals.total)}</span>
     <span class="taxnote">（税込）</span>
+    ${settings.show_net_amount ? `<span class="net">税抜 ¥${formatMoney(totals.subtotal)}</span>` : ''}
   </div>
 
   <table class="lines">

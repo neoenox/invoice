@@ -147,6 +147,23 @@ describe('設定の原子性', () => {
     expect(await verifyAuditChain(database, owner)).toBeNull();
   });
 
+  it('税抜併記の設定は 0/1 で保存され、未指定なら据え置きになる', async () => {
+    // 既定はオフ。
+    expect((await getSettings(database, owner)).show_net_amount).toBe(0);
+
+    const on = await updateSettings(database, owner, { show_net_amount: 1 }, ADMIN_EMAIL);
+    expect(on.show_net_amount).toBe(1);
+    expect((await getSettings(database, owner)).show_net_amount).toBe(1);
+
+    // 他の項目を変えても、指定していないフラグは戻らない。
+    const other = await updateSettings(database, owner, { company_name: '事務所' }, ADMIN_EMAIL);
+    expect(other.show_net_amount).toBe(1);
+
+    const off = await updateSettings(database, owner, { show_net_amount: 0 }, ADMIN_EMAIL);
+    expect(off.show_net_amount).toBe(0);
+    expect(await verifyAuditChain(database, owner)).toBeNull();
+  });
+
   it('監査 INSERT が失敗したら設定は変わらない', async () => {
     await updateSettings(database, owner, { company_name: '事務所' }, ADMIN_EMAIL);
     failOn = 'INSERT INTO audit_log';

@@ -71,6 +71,15 @@ export function int(value: unknown, fallback = 0): number {
   return Number.isFinite(parsed) ? Math.trunc(parsed) : fallback;
 }
 
+/**
+ * 0 / 1 のフラグを読む。`undefined` は「未指定」を意味し、保存側で据え置きになる。
+ * JSON の true/false と "1"/"0" も受ける（クライアントの指定ゆれを吸収する）。
+ */
+export function flag(value: unknown): number | undefined {
+  if (value === undefined) return undefined;
+  return value === true || value === 1 || value === '1' || value === 'true' ? 1 : 0;
+}
+
 function isRealDate(text: string): boolean {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
   if (!match) return false;

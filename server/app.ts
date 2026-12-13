@@ -14,6 +14,7 @@ import {
   MAX_UNIT_PRICE,
   TAX_RATES,
   HttpError,
+  flag,
   int,
   isValidRegistrationNo,
   itemTaxCategory,
@@ -142,6 +143,7 @@ export function createApp(dataDir: string): AppContext {
       registration_no: registrationNo,
       bank_info: str(body.bank_info, 1000),
       default_note: str(body.default_note, 2000),
+      show_net_amount: flag(body.show_net_amount),
     };
 
     const current = getSettings(db);
