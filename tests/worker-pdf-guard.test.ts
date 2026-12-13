@@ -13,6 +13,7 @@ import {
   PDF_RATE_LIMIT,
   PDF_RATE_WINDOW_MS,
   acquirePdfSlot,
+  recordPdfRender,
 } from '../worker/pdf-guard';
 import { createFirstAdmin } from '../worker/users';
 import { app } from '../worker/worker';
@@ -22,15 +23,19 @@ import { app } from '../worker/worker';
  * 描画そのものはテストできないので `renderPdf` を差し替え、枠の取り合いだけを検証する。
  */
 
-const renderState = vi.hoisted(() => ({ count: 0 }));
+const renderState = vi.hoisted(() => ({ count: 0, fail: false }));
 
-vi.mock('../worker/pdf', () => ({
-  PdfUnavailableError: class PdfUnavailableError extends Error {},
-  renderPdf: async () => {
-    renderState.count += 1;
-    return new TextEncoder().encode(`%PDF-fake-${renderState.count}`);
-  },
-}));
+vi.mock('../worker/pdf', () => {
+  class PdfUnavailableError extends Error {}
+  return {
+    PdfUnavailableError,
+    renderPdf: async () => {
+      if (renderState.fail) throw new PdfUnavailableError('描画できませんでした');
+      renderState.count += 1;
+      return new TextEncoder().encode(`%PDF-fake-${renderState.count}`);
+    },
+  };
+});
 
 const MIGRATIONS = path.resolve(process.cwd(), 'migrations');
 const PASSWORD_PEPPER = 'test-pepper';
@@ -74,6 +79,7 @@ let store: Map<string, Uint8Array>;
 
 beforeEach(async () => {
   renderState.count = 0;
+  renderState.fail = false;
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'invoice-pdf-guard-'));
   db = new DatabaseSync(path.join(dir, 'invoice.db'));
   db.exec('PRAGMA foreign_keys = ON');
@@ -157,6 +163,10 @@ describe('acquirePdfSlot', () => {
     if (!slot.ok) return;
     expect(slot.remaining).toBe(PDF_RATE_LIMIT - 1);
     expect(leaseCount(1)).toBe(1);
+    // 枠を取っただけでは回数を消費しない（描画の成功後に記録する。issue #123）。
+    expect(db.prepare('SELECT COUNT(*) AS n FROM pdf_render_log WHERE owner_id = 1').get()).toEqual({ n: 0 });
+
+    await recordPdfRender(database, 1, 1_000_000);
     expect(db.prepare('SELECT COUNT(*) AS n FROM pdf_render_log WHERE owner_id = 1').get()).toEqual({ n: 1 });
 
     await slot.release();
@@ -176,6 +186,18 @@ describe('acquirePdfSlot', () => {
     expect(slot.reason).toBe('rate-limit');
     // 最も古い試行が窓から外れる時刻を返す。
     expect(slot.retryAt).toBe(now - (PDF_RATE_LIMIT - 1) * 1000 + PDF_RATE_WINDOW_MS);
+  });
+
+  it('窓の外の記録は acquire のときに掃除する（行が増え続けない）', async () => {
+    const now = 10_000_000;
+    logRender(1, now - PDF_RATE_WINDOW_MS - 1000);
+    logRender(1, now - 1000);
+
+    const slot = await acquirePdfSlot(database, 1, now);
+    expect(slot.ok).toBe(true);
+    // 窓の外の1行だけが消え、窓内の1行は残る。
+    expect(db.prepare('SELECT COUNT(*) AS n FROM pdf_render_log').get()).toEqual({ n: 1 });
+    if (slot.ok) await slot.release();
   });
 
   it('1時間より古い試行は数えない', async () => {
@@ -235,6 +257,19 @@ describe('POST /api/invoices/:id/pdf の制限', () => {
     expect(response.headers.get('x-pdf-quota-remaining')).toBe(String(PDF_RATE_LIMIT - 1));
     expect(db.prepare('SELECT COUNT(*) AS n FROM pdf_render_log WHERE owner_id = 1').get()).toEqual({ n: 1 });
     // リースは解放されている。
+    expect(leaseCount(1)).toBe(0);
+  });
+
+  it('描画に失敗したら回数を消費しない（issue #123）', async () => {
+    const invoice = await readyInvoice();
+    renderState.fail = true;
+
+    const response = await request(`/api/invoices/${invoice.id}/pdf`, { method: 'POST' });
+
+    expect(response.status).toBe(503);
+    expect(renderState.count).toBe(0);
+    expect(db.prepare('SELECT COUNT(*) AS n FROM pdf_render_log WHERE owner_id = 1').get()).toEqual({ n: 0 });
+    // 失敗してもリースは解放する（次の出力が詰まらない）。
     expect(leaseCount(1)).toBe(0);
   });
 

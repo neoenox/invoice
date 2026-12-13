@@ -48,7 +48,7 @@ import {
   type UserStatus,
 } from './users';
 import { PdfUnavailableError, renderPdf } from './pdf';
-import { acquirePdfSlot, retryAfterSeconds } from './pdf-guard';
+import { acquirePdfSlot, recordPdfRender, retryAfterSeconds } from './pdf-guard';
 import * as repo from './repo';
 
 /** 無料枠の CPU 10ms を守るため、アップロード画像は 200KB まで。 */
@@ -923,6 +923,9 @@ app.post('/api/invoices/:id/pdf', async (c) => {
       }
       throw error;
     }
+
+    // 成功した1回分だけを回数として記録する（失敗した描画で枠を消費しない。issue #123）。
+    await recordPdfRender(c.env.DB, owner);
 
     // 残量を返して、どこまで使ったか見えるようにする。
     console.log(`pdf render owner=${owner} invoice=${id} remaining=${slot.remaining}`);
