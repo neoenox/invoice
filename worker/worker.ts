@@ -437,9 +437,6 @@ app.delete('/api/users/:id', async (c) => {
   if (target === admin.id) return c.json({ error: '自分自身は削除できません' }, 400);
   const users = await listUsers(c.env.DB);
   const targetUser = users.find((user) => user.id === target);
-  if (targetUser?.role === 'admin' && users.filter((user) => user.role === 'admin').length <= 1) {
-    return c.json({ error: '最後の管理者は削除できません' }, 400);
-  }
   if (!targetUser) return c.json({ error: 'ユーザーが見つかりません' }, 404);
   if (targetUser.role === 'admin' && users.filter((user) => user.role === 'admin').length <= 1) {
     return c.json({ error: '最後の管理者は削除できません' }, 400);
