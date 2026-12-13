@@ -303,14 +303,20 @@ export async function createFirstAdmin(
   return result.meta.changes > 0 ? Number(result.meta.last_row_id) : null;
 }
 
-/** 承認する（pending → active）。ロールも同時に変えられる。 */
+/**
+ * 承認する（pending → active）。ロールも同時に変えられる。
+ *
+ * `status = 'pending'` を条件にする（issue #121）。これが無いと、管理者が既存の
+ * アクティブな管理者（自分自身を含む）に `{ role: 'user' }` を送るだけで降格でき、
+ * 管理者が 0 人になり得る。条件付き UPDATE なので、同時に承認されても片方だけが成功する。
+ */
 export async function approveUser(
   db: D1Database,
   id: number,
   role: UserRole = 'user',
 ): Promise<boolean> {
   const result = await db
-    .prepare("UPDATE users SET status = 'active', role = ? WHERE id = ?")
+    .prepare("UPDATE users SET status = 'active', role = ? WHERE id = ? AND status = 'pending'")
     .bind(role, id)
     .run();
   return result.meta.changes > 0;
