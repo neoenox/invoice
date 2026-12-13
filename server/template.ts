@@ -200,7 +200,7 @@ export function renderInvoiceHtml(invoice: InvoiceInput, settings: Settings, opt
       ${logo}
       <div class="from-name">${esc(settings.company_name)}</div>
       ${fromLines.join('\n      ')}
-      ${settings.registration_no ? `<div class="reg">登録番号：${esc(settings.registration_no)}</div>` : '<div class="reg">未登録事業者</div>'}
+      ${settings.registration_no ? `<div class="reg">登録番号：${esc(settings.registration_no)}</div>` : ''}
       ${hanko}
     </div>
   </div>

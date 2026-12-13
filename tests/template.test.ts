@@ -106,13 +106,16 @@ describe('帳票の記載要件', () => {
     expect(html).toContain('非課税対象');
   });
 
-  it('登録番号が空なら未登録事業者と明示する', () => {
+  it('登録番号が空なら、登録番号の行を出さない（#151）', () => {
     const html = renderInvoiceHtml(
       invoice([{ item_id: null, name: '作業', quantity_milli: 1000, unit: '式', unit_price: 1000, tax_rate: 10 }]),
       { ...settings, registration_no: '' },
     );
-    expect(html).toContain('未登録事業者');
+    // 適格請求書発行事業者でない者に登録番号の記載義務はなく、「未登録事業者」の明示も要らない。
     expect(html).not.toContain('登録番号：');
+    expect(html).not.toContain('未登録事業者');
+    // 発行元の社名は従来どおり出る。
+    expect(html).toContain('テスト事務所');
   });
 
   it('HTML に埋め込む顧客名はエスケープする', () => {

@@ -179,7 +179,7 @@ export function SettingsPage() {
             />
           </label>
           <p className="hint">
-            「T」+ 13桁。未登録なら空欄にすると、帳票に「未登録事業者」と出ます。
+            「T」+ 13桁。未登録（免税事業者など）なら空欄にすると、帳票に登録番号を表示しません。
           </p>
         </div>
         <label className="field">

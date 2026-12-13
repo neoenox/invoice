@@ -248,7 +248,8 @@ export function invoiceXlsxSpec(invoice: Invoice, settings: Settings): SheetSpec
     null,
     null,
     null,
-    styled(settings.registration_no ? `登録番号：${settings.registration_no}` : '未登録事業者', FROM_LINE),
+    // 登録番号が無ければ何も出さない（「未登録事業者」の明示は法令上の要求ではない。issue #151）。
+    styled(settings.registration_no ? `登録番号：${settings.registration_no}` : '', FROM_LINE),
     null,
   ]);
   rowHeights.push(14);

@@ -482,3 +482,14 @@ describe('税込・税抜の併記（設定のトグル）', () => {
     expect(cells.get('D10')?.text ?? null).toBe('（税込）');
   });
 });
+
+describe('登録番号が未設定のとき（#151）', () => {
+  it('セルに登録番号も「未登録事業者」も出さない', () => {
+    const cells = cellsOf(partOf(build(INVOICE, { ...SETTINGS, registration_no: '' }), 'xl/worksheets/sheet1.xml'));
+
+    expect(cells.get('G8')?.text ?? '').toBe('');
+    expect(cells.get('G8')?.text ?? '').not.toContain('未登録事業者');
+    // 発行元の社名は従来どおり。
+    expect(cells.get('G5')?.text ?? null).toBe('自社株式会社');
+  });
+});
