@@ -8,6 +8,32 @@ import type {
   Settings,
 } from '../shared/types';
 
+/**
+ * ダウンロード系の応答を確かめる。
+ *
+ * `request()` と同じく、401 ではセッション切れの合図（`invoice:unauthorized`）を出し、
+ * サインイン画面に戻す。JSON でない応答（PDF/Excel のエラー）でも本文の error を拾う。
+ */
+async function downloadResponse(response: Response, fallbackName: string): Promise<{ blob: Blob; filename: string }> {
+  if (!response.ok) {
+    let message = `${response.status} ${response.statusText}`;
+    try {
+      const body = (await response.json()) as { error?: string };
+      if (body?.error) message = body.error;
+    } catch {
+      /* JSON でない場合はステータスのまま */
+    }
+    if (response.status === 401) window.dispatchEvent(new Event('invoice:unauthorized'));
+    throw new ApiError(message, response.status);
+  }
+  const disposition = response.headers.get('Content-Disposition') ?? '';
+  const encoded = /filename\*=UTF-8''([^;]+)/i.exec(disposition);
+  return {
+    blob: await response.blob(),
+    filename: encoded?.[1] ? decodeURIComponent(encoded[1]) : fallbackName,
+  };
+}
+
 /** API のエラー。`status` には HTTP ステータスが入る（401 でサインイン画面へ戻すため）。 */
 export class ApiError extends Error {
   constructor(
@@ -161,63 +187,13 @@ export const api = {
     if (query) params.set('q', query);
     if (status) params.set('status', status);
     const suffix = params.toString();
-    const response = await fetch(`/api/invoices/export.xlsx${suffix ? `?${suffix}` : ''}`);
-    if (!response.ok) {
-      let message = `${response.status} ${response.statusText}`;
-      try {
-        const body = (await response.json()) as { error?: string };
-        if (body?.error) message = body.error;
-      } catch {
-        /* JSON でない場合はそのまま */
-      }
-      throw new ApiError(message, response.status);
-    }
-    const disposition = response.headers.get('Content-Disposition') ?? '';
-    const encoded = /filename\*=UTF-8''([^;]+)/i.exec(disposition);
-    return {
-      blob: await response.blob(),
-      filename: encoded?.[1] ? decodeURIComponent(encoded[1]) : 'invoices.xlsx',
-    };
+    return downloadResponse(await fetch(`/api/invoices/export.xlsx${suffix ? `?${suffix}` : ''}`), 'invoices.xlsx');
   },
 
   /** 請求書1件の「Excel」。一覧の Excel と違って帳票1枚分の表を返す。 */
-  downloadInvoiceXlsx: async (id: number): Promise<{ blob: Blob; filename: string }> => {
-    const response = await fetch(`/api/invoices/${id}/xlsx`);
-    if (!response.ok) {
-      let message = `${response.status} ${response.statusText}`;
-      try {
-        const body = (await response.json()) as { error?: string };
-        if (body?.error) message = body.error;
-      } catch {
-        /* そのまま */
-      }
-      throw new Error(message);
-    }
-    const disposition = response.headers.get('Content-Disposition') ?? '';
-    const encoded = /filename\*=UTF-8''([^;]+)/i.exec(disposition);
-    return {
-      blob: await response.blob(),
-      filename: encoded?.[1] ? decodeURIComponent(encoded[1]) : 'invoice.xlsx',
-    };
-  },
+  downloadInvoiceXlsx: async (id: number): Promise<{ blob: Blob; filename: string }> =>
+    downloadResponse(await fetch(`/api/invoices/${id}/xlsx`), 'invoice.xlsx'),
 
-  downloadPdf: async (id: number): Promise<{ blob: Blob; filename: string }> => {
-    const response = await fetch(`/api/invoices/${id}/pdf`, { method: 'POST' });
-    if (!response.ok) {
-      let message = `${response.status} ${response.statusText}`;
-      try {
-        const body = (await response.json()) as { error?: string };
-        if (body?.error) message = body.error;
-      } catch {
-        /* そのまま */
-      }
-      throw new Error(message);
-    }
-    const disposition = response.headers.get('Content-Disposition') ?? '';
-    const encoded = /filename\*=UTF-8''([^;]+)/i.exec(disposition);
-    return {
-      blob: await response.blob(),
-      filename: encoded?.[1] ? decodeURIComponent(encoded[1]) : 'invoice.pdf',
-    };
-  },
+  downloadPdf: async (id: number): Promise<{ blob: Blob; filename: string }> =>
+    downloadResponse(await fetch(`/api/invoices/${id}/pdf`, { method: 'POST' }), 'invoice.pdf'),
 };

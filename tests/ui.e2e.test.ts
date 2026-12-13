@@ -546,6 +546,36 @@ describe('請求書一覧（実ブラウザ）', () => {
   }, 60_000);
 });
 
+describe('ローカル API のエラー（実ブラウザなし）', () => {
+  it('不正な画像は 500 ではなく 400 で返る（#125）', async () => {
+    // 先頭が PNG/JPEG のマジックバイトでないデータ URL。
+    const response = await fetch(`${base}/api/settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ company_name: 'テスト事務所', logo_data_url: 'data:image/png;base64,AAAA' }),
+    });
+
+    expect(response.status).toBe(400);
+    expect(((await response.json()) as { error: string }).error).toContain('画像');
+  });
+
+  it('4MB を超える画像も 400 で返る（#125）', async () => {
+    const huge = `data:image/png;base64,${Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47]),
+      Buffer.alloc(4 * 1024 * 1024 + 16),
+    ]).toString('base64')}`;
+
+    const response = await fetch(`${base}/api/settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ company_name: 'テスト事務所', logo_data_url: huge }),
+    });
+
+    expect(response.status).toBe(400);
+    expect(((await response.json()) as { error: string }).error).toContain('4MB');
+  });
+});
+
 describe('キーボードと読み上げ（実ブラウザ）', () => {
   it('明細の操作ボタンは行番号付きの名前を持つ', async () => {
     const page = await open(`#/invoices/${draftId}`);

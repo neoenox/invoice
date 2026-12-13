@@ -53,12 +53,12 @@ const LOCAL_HOST = /^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$/i;
 
 function assetFilename(kind: 'logo' | 'hanko', dataUrl: string): { name: string; data: Buffer } {
   const match = /^data:image\/(png|jpeg);base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl);
-  if (!match) throw new Error('画像はPNGまたはJPEGを指定してください');
+  if (!match) throw new HttpError(400, '画像はPNGまたはJPEGを指定してください');
   const data = Buffer.from(match[2] ?? '', 'base64');
   const isPng = data.length > 8 && data[0] === 0x89 && data[1] === 0x50 && data[2] === 0x4e && data[3] === 0x47;
   const isJpeg = data.length > 3 && data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff;
-  if (!isPng && !isJpeg) throw new Error('画像データを読み取れませんでした');
-  if (data.length > 4 * 1024 * 1024) throw new Error('画像は4MB以下にしてください');
+  if (!isPng && !isJpeg) throw new HttpError(400, '画像データを読み取れませんでした');
+  if (data.length > 4 * 1024 * 1024) throw new HttpError(400, '画像は4MB以下にしてください');
   return { name: `${kind}.${isPng ? 'png' : 'jpg'}`, data };
 }
 
