@@ -150,6 +150,29 @@ describe('GET /api/invoices/export.xlsx', () => {
     expect(sheet).toContain('name="請求書一覧"');
   });
 
+  it('CSV と同じく税区分の列を持ち、0% の区分が入る（#126）', async () => {
+    const created = (await (await call('POST', '/api/invoices')).json()) as Invoice;
+    const input: InvoiceInput = {
+      number: created.number,
+      issue_date: '2026-12-08',
+      due_date: '2027-01-31',
+      status: 'draft',
+      customer: { name: '株式会社ゼロ', department: '', honorific: '御中', postal_code: '', address: '', email: '' },
+      note: '',
+      lines: [
+        { item_id: null, name: '免税品', quantity_milli: 1000, unit: '式', unit_price: 1000, tax_rate: 0, tax_category: '免税' },
+      ],
+    };
+    expect((await call('PUT', `/api/invoices/${created.id}`, input)).status).toBe(200);
+
+    const response = await call('GET', '/api/invoices/export.xlsx');
+    const sheet = new TextDecoder().decode(new Uint8Array(await response.arrayBuffer()));
+
+    // CSV 版と同じ12列（最終列が税区分）。
+    expect(sheet).toContain('<c r="L1" t="inlineStr"><is><t xml:space="preserve">税区分</t></is></c>');
+    expect(sheet).toContain('<c r="L2" t="inlineStr"><is><t xml:space="preserve">免税</t></is></c>');
+  });
+
   it('検索語と状態の絞り込みを引き継ぐ', async () => {
     await saveInvoice('株式会社アルファ');
     const beta = await saveInvoice('株式会社ベータ');

@@ -227,7 +227,7 @@ export function createApp(dataDir: string): AppContext {
   /** 一覧の「Excel出力」。worker と同じ `.xlsx` を、依存を増やさず組み立てて返す。 */
   app.get('/api/invoices/export.xlsx', (req, res) => {
     const rows: XlsxCell[][] = [
-      ['請求書番号', '顧客名', '発行日', '支払期限', '状態', '品目', '数量', '単位', '単価', '金額', '税率(%)'],
+      ['請求書番号', '顧客名', '発行日', '支払期限', '状態', '品目', '数量', '単位', '単価', '金額', '税率(%)', '税区分'],
     ];
     for (const row of exportRows(db, str(req.query.q, 100), str(req.query.status, 10))) {
       rows.push([
@@ -242,6 +242,8 @@ export function createApp(dataDir: string): AppContext {
         row.unit_price,
         row.amount,
         row.tax_rate,
+        // 0% のときだけ区分を持つ（8/10% は空）。CSV と同じ規則（issue #126）。
+        row.tax_rate === 0 ? row.tax_category || '非課税' : '',
       ]);
     }
 
