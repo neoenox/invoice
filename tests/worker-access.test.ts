@@ -204,6 +204,43 @@ describe('Access のユーザー解決', () => {
     expect(response.status).toBe(403);
   });
 
+  it('Access 有効時はパスワードログインを受けない（#124）', async () => {
+    addUser('login@example.com', 'active');
+    const token = await accessToken({ email: 'login@example.com' });
+
+    const response = await app.request(
+      'https://invoice.example.com/api/auth/login',
+      {
+        method: 'POST',
+        headers: { 'Cf-Access-Jwt-Assertion': token, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'login@example.com', password: 'whatever' }),
+      },
+      accessEnv(),
+    );
+
+    expect(response.status).toBe(403);
+    expect(((await response.json()) as { error: string }).error).toContain('パスワードログイン');
+  });
+
+  it('承認待ち（pending）は /assets も取得できない（#124）', async () => {
+    addUser('pending@example.com', 'pending');
+    const token = await accessToken({ email: 'pending@example.com' });
+
+    const response = await get('/assets/logo.png', accessEnv(), token);
+
+    expect(response.status).toBe(403);
+  });
+
+  it('承認済み（active）は /assets を取得できる（#124）', async () => {
+    addUser('active@example.com', 'active');
+    const token = await accessToken({ email: 'active@example.com' });
+
+    // KV に無いので Static Assets へフォールバックする（401/403 にならない）。
+    const response = await get('/assets/logo.png', accessEnv(), token);
+
+    expect(response.status).toBe(200);
+  });
+
   it('JWT が無ければ 401', async () => {
     addUser('a@example.com');
     expect((await get('/api/invoices', accessEnv())).status).toBe(401);

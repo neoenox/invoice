@@ -115,7 +115,14 @@ export async function gate(c: Context<{ Bindings: Env }>, next: Next): Promise<R
   const passwordHalf = Boolean(c.env.PASSWORD_PEPPER) !== Boolean(c.env.SESSION_SECRET);
 
   // Access を使っているなら Access 側の認証に任せる。
-  if (accessOn) return next();
+  // ただしパスワードログインは受けない（Access の JWT と Cookie が混在する経路を作らない。issue #124）。
+  // サインアップは Access 運用でのユーザー登録（承認待ちの作成）に必要なので通す。
+  if (accessOn) {
+    if (c.req.path === '/api/auth/login') {
+      return c.json({ error: 'この環境ではパスワードログインは使えません' }, 403);
+    }
+    return next();
+  }
   // 片方だけ設定されているのは設定不備。データに触れずに落とす。
   if (accessHalf || passwordHalf) return configError(c);
 
