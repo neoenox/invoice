@@ -51,10 +51,13 @@ export function renderInvoiceHtml(invoice: InvoiceInput, settings: Settings, opt
         .join('\n')
     : `<tr><td colspan="7" class="empty">明細が未入力です</td></tr>`;
 
+  // 適格請求書は「税率ごとに区分して合計した対価の額」と「その税額」の両方が要る
+  // （消費税法第57条の4第1項第4号。issue #118）。税率ごとに対価額 → 税額の順で並べる。
   const taxRows = totals.taxGroups
     .filter((group) => group.rate > 0)
     .map(
       (group) =>
+        `<tr><th>${esc(String(group.rate))}%対象（税抜）</th><td>${formatMoney(group.base)}</td></tr>` +
         `<tr><th>消費税（${esc(String(group.rate))}%）</th><td>${formatMoney(group.tax)}</td></tr>`,
     )
     .join('');
