@@ -35,6 +35,8 @@ export interface Settings {
   registration_no: string;
   bank_info: string;
   default_note: string;
+  /** 1 ならご請求金額に税抜金額を併記する（0 は税込だけ）。 */
+  show_net_amount: number;
   logo_file: string | null;
   hanko_file: string | null;
 }

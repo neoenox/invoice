@@ -15,6 +15,7 @@ const settings: Settings = {
   registration_no: 'T1234567890123',
   bank_info: '',
   default_note: '',
+  show_net_amount: 0,
   logo_file: null,
   hanko_file: null,
 };
@@ -149,5 +150,29 @@ describe('差し込みのエスケープ', () => {
     );
     expect(html).not.toContain('<b>');
     expect(html).toContain('&lt;b&gt;免税&lt;/b&gt;');
+  });
+});
+
+describe('税込・税抜の併記（設定のトグル）', () => {
+  const lines: InvoiceInput['lines'] = [
+    { item_id: null, name: '作業', quantity_milli: 1000, unit: '式', unit_price: 100_000, tax_rate: 10 },
+  ];
+
+  it('オフ（既定）なら税込だけを出し、税抜金額は出さない', () => {
+    const html = renderInvoiceHtml(invoice(lines), { ...settings, show_net_amount: 0 });
+
+    expect(html).toContain('¥110,000');
+    expect(html).toContain('（税込）');
+    // 合計欄の「小計（税抜）」は従来どおり出るが、金額を添えた併記はしない。
+    expect(html).not.toContain('税抜 ¥');
+  });
+
+  it('オンならご請求金額に税抜金額を併記する', () => {
+    const html = renderInvoiceHtml(invoice(lines), { ...settings, show_net_amount: 1 });
+
+    // 税込は従来どおりで、その隣に税抜（小計）が出る。
+    expect(html).toContain('¥110,000');
+    expect(html).toContain('（税込）');
+    expect(html).toContain('税抜 ¥100,000');
   });
 });

@@ -49,6 +49,7 @@ export const EMPTY_CUSTOMER: CustomerSnapshot = {
 };
 
 export function getSettings(db: DatabaseSync): Settings {
+  // SAFETY: settings は id = 1 の1行だけで、`SELECT *` の列は Settings と一致する。
   const row = db.prepare('SELECT * FROM settings WHERE id = 1').get() as unknown as Settings;
   return {
     company_name: row.company_name,
@@ -58,6 +59,7 @@ export function getSettings(db: DatabaseSync): Settings {
     registration_no: row.registration_no,
     bank_info: row.bank_info,
     default_note: row.default_note,
+    show_net_amount: row.show_net_amount ?? 0,
     logo_file: row.logo_file ?? null,
     hanko_file: row.hanko_file ?? null,
   };
@@ -71,13 +73,14 @@ const SETTINGS_COLUMNS = [
   'registration_no',
   'bank_info',
   'default_note',
+  'show_net_amount',
   'logo_file',
   'hanko_file',
 ] as const;
 
 export function updateSettings(db: DatabaseSync, patch: Partial<Settings>): Settings {
   const sets: string[] = [];
-  const values: (string | null)[] = [];
+  const values: (string | number | null)[] = [];
   for (const column of SETTINGS_COLUMNS) {
     if (patch[column] !== undefined) {
       sets.push(`${column} = ?`);
@@ -94,6 +97,7 @@ export function listCustomers(db: DatabaseSync, includeArchived: boolean): Custo
   const sql = includeArchived
     ? 'SELECT * FROM customers ORDER BY name'
     : 'SELECT * FROM customers WHERE is_archived = 0 ORDER BY name';
+  // SAFETY: customers の `SELECT *` の列は Customer と一致する。
   return db.prepare(sql).all() as unknown as Customer[];
 }
 
@@ -112,6 +116,7 @@ export function createCustomer(db: DatabaseSync, input: CustomerSnapshot): Custo
       input.email,
       new Date().toISOString(),
     );
+  // SAFETY: 直前に挿入した行を id で読み直しており、`SELECT *` の列は Customer と一致する。
   return db
     .prepare('SELECT * FROM customers WHERE id = ?')
     .get(Number(result.lastInsertRowid)) as unknown as Customer;
@@ -130,6 +135,7 @@ export function updateCustomer(db: DatabaseSync, id: number, patch: Partial<Cust
     db.prepare(`UPDATE customers SET ${sets.join(', ')} WHERE id = ?`).run(...values, id);
   }
   const row = db.prepare('SELECT * FROM customers WHERE id = ?').get(id);
+  // SAFETY: customers の `SELECT *` の列は Customer と一致する（行が無ければ null）。
   return (row as unknown as Customer) ?? null;
 }
 
@@ -137,6 +143,7 @@ export function listItems(db: DatabaseSync, includeArchived: boolean): Item[] {
   const sql = includeArchived
     ? 'SELECT * FROM items ORDER BY is_archived, name'
     : 'SELECT * FROM items WHERE is_archived = 0 ORDER BY name';
+  // SAFETY: items の `SELECT *` の列は Item と一致する。
   return db.prepare(sql).all() as unknown as Item[];
 }
 
@@ -144,6 +151,7 @@ export function createItem(db: DatabaseSync, input: Omit<Item, 'id' | 'is_archiv
   const result = db
     .prepare('INSERT INTO items (name, unit, unit_price, tax_rate, tax_category, created_at) VALUES (?, ?, ?, ?, ?, ?)')
     .run(input.name, input.unit, input.unit_price, input.tax_rate, input.tax_category, new Date().toISOString());
+  // SAFETY: 直前に挿入した行を id で読み直しており、`SELECT *` の列は Item と一致する。
   return db.prepare('SELECT * FROM items WHERE id = ?').get(Number(result.lastInsertRowid)) as unknown as Item;
 }
 
@@ -160,6 +168,7 @@ export function updateItem(db: DatabaseSync, id: number, patch: Partial<Item>): 
     db.prepare(`UPDATE items SET ${sets.join(', ')} WHERE id = ?`).run(...values, id);
   }
   const row = db.prepare('SELECT * FROM items WHERE id = ?').get(id);
+  // SAFETY: items の `SELECT *` の列は Item と一致する（行が無ければ null）。
   return (row as unknown as Item) ?? null;
 }
 
@@ -197,8 +206,10 @@ function toInvoice(row: InvoiceRow, lines: InvoiceLine[]): Invoice {
 }
 
 export function getInvoice(db: DatabaseSync, id: number): Invoice | null {
+  // SAFETY: invoices の `SELECT *` の列は InvoiceRow と一致する（行が無ければ undefined）。
   const row = db.prepare('SELECT * FROM invoices WHERE id = ?').get(id) as unknown as InvoiceRow | undefined;
   if (!row) return null;
+  // SAFETY: invoice_lines の `SELECT *` の列は LineRow と一致する。
   const lines = db
     .prepare('SELECT * FROM invoice_lines WHERE invoice_id = ? ORDER BY position, id')
     .all(id) as unknown as LineRow[];
@@ -206,6 +217,7 @@ export function getInvoice(db: DatabaseSync, id: number): Invoice | null {
 }
 
 function existingNumbers(db: DatabaseSync): string[] {
+  // SAFETY: `SELECT number` の戻り値は number 列だけを持つ。
   const rows = db.prepare('SELECT number FROM invoices').all() as unknown as { number: string }[];
   return rows.map((row) => row.number);
 }
@@ -213,6 +225,7 @@ function existingNumbers(db: DatabaseSync): string[] {
 /** 下書きを1件作る。番号は作成時に採番し、支払期限は翌月末を初期値にする。 */
 export function createInvoice(db: DatabaseSync, issueDate = todayISO()): Invoice {
   const number = nextInvoiceNumber(existingNumbers(db), issueDate);
+  // SAFETY: `SELECT default_note` の戻り値は default_note 列だけを持つ（行が無ければ undefined）。
   const settings = db.prepare('SELECT default_note FROM settings WHERE id = 1').get() as unknown as { default_note: string } | undefined;
   const now = new Date().toISOString();
   const result = db
@@ -395,10 +408,12 @@ export function listInvoices(db: DatabaseSync, query: string, status: string): I
     params.push(status);
   }
   const sql = `SELECT * FROM invoices ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY issue_date DESC, id DESC`;
+  // SAFETY: invoices の `SELECT *` の列は InvoiceRow と一致する。
   const rows = db.prepare(sql).all(...params) as unknown as InvoiceRow[];
   if (rows.length === 0) return [];
 
   const placeholders = rows.map(() => '?').join(',');
+  // SAFETY: invoice_lines の `SELECT *` の列は LineRow と一致する。
   const lineRows = db
     .prepare(`SELECT * FROM invoice_lines WHERE invoice_id IN (${placeholders}) ORDER BY invoice_id, position`)
     .all(...rows.map((row) => row.id)) as unknown as LineRow[];

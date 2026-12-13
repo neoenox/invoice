@@ -88,6 +88,7 @@ export function SettingsPage() {
       registration_no: settings.registration_no,
       bank_info: settings.bank_info,
       default_note: settings.default_note,
+      show_net_amount: settings.show_net_amount,
     };
     if (logoData) body.logo_data_url = logoData;
     else if (logoCleared) body.logo_data_url = null;
@@ -117,6 +118,7 @@ export function SettingsPage() {
       hankoData !== null ||
       logoCleared ||
       hankoCleared ||
+      settings.show_net_amount !== original.show_net_amount ||
       EDITABLE_KEYS.some((key) => settings[key] !== original[key]));
   const saveDisabled = !dirty || saving;
 
@@ -232,6 +234,25 @@ export function SettingsPage() {
             </div>
           </div>
         </div>
+      </section>
+
+      <section className="section">
+        <h2>金額の表示</h2>
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={settings.show_net_amount === 1}
+            onChange={(event) => {
+              setSettings({ ...settings, show_net_amount: event.target.checked ? 1 : 0 });
+              setMessage('');
+            }}
+          />
+          ご請求金額に税抜金額も並べて表示する
+        </label>
+        <p className="hint">
+          オンのときは「¥110,000（税込）税抜 ¥100,000」のように併記します。オフなら税込だけを出します。
+          発行済みの PDF は発行時の内容のままなので、この設定を変えても変わりません。
+        </p>
       </section>
 
       <section className="section">

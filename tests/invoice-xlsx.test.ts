@@ -147,6 +147,7 @@ const SETTINGS: Settings = {
   registration_no: 'T1234567890123',
   bank_info: 'みずほ銀行 本店 普通 1234567',
   default_note: '',
+  show_net_amount: 0,
   logo_file: null,
   hanko_file: null,
 };
@@ -460,5 +461,21 @@ describe('createStyledXlsx + invoiceXlsxSpec', () => {
       'xl/_rels/workbook.xml.rels',
       'xl/worksheets/sheet1.xml',
     ]);
+  });
+});
+
+describe('税込・税抜の併記（設定のトグル）', () => {
+  it('オンならご請求金額の帯に税抜金額を併記する', () => {
+    const cells = cellsOf(partOf(build(INVOICE, { ...SETTINGS, show_net_amount: 1 }), 'xl/worksheets/sheet1.xml'));
+
+    expect(cells.get('A10')?.text ?? null).toBe('ご請求金額');
+    expect(cells.get('D10')?.text ?? null).toBe('（税込）税抜 ¥27,300');
+    expect(cells.get('G10')?.number ?? null).toBe(29920);
+  });
+
+  it('オフ（既定）なら税抜を出さない', () => {
+    const cells = cellsOf(partOf(build(), 'xl/worksheets/sheet1.xml'));
+
+    expect(cells.get('D10')?.text ?? null).toBe('（税込）');
   });
 });
