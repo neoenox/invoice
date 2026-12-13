@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import type { D1Database } from '@cloudflare/workers-types';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Env } from '../worker/env';
-import { createFirstAdmin } from '../worker/users';
+import { MAX_PENDING_USERS, MAX_SIGNUPS_PER_IP, createFirstAdmin } from '../worker/users';
 import { app } from '../worker/worker';
 
 /**
@@ -69,10 +69,14 @@ function testEnv(): Env {
   } as unknown as Env;
 }
 
-async function signup(env: Env, body: Record<string, string>): Promise<Response> {
+async function signup(env: Env, body: Record<string, string>, ip = '198.51.100.7'): Promise<Response> {
   return app.request(
     'https://invoice.example.com/api/auth/signup',
-    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) },
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': ip },
+      body: JSON.stringify(body),
+    },
     env,
   );
 }
@@ -140,5 +144,66 @@ describe('初回登録（SETUP_TOKEN）', () => {
     expect(storedUsers()).toEqual([
       { id: 1, email: 'admin@example.com', role: 'admin', status: 'active' },
     ]);
+  });
+});
+
+describe('サインアップの制限（#122）', () => {
+  it('同じ IP から上限を超えると 429', async () => {
+    const env = testEnv();
+    // 管理者が1人いる状態（トークンなしの登録が通る前提）。
+    await createFirstAdmin(database, PASSWORD_PEPPER, 'admin@example.com', FIRST_PASSWORD);
+    for (let index = 0; index < MAX_SIGNUPS_PER_IP; index += 1) {
+      const response = await signup(env, { email: `user${index}@example.com`, password: SECOND_PASSWORD });
+      expect(response.status).toBe(201);
+    }
+
+    const blocked = await signup(env, { email: 'over@example.com', password: SECOND_PASSWORD });
+
+    expect(blocked.status).toBe(429);
+    expect(await blocked.json()).toEqual({
+      error: '登録の受け付けが混み合っています。しばらく待ってからお試しください。',
+    });
+    expect(storedUsers().some((user) => user.email === 'over@example.com')).toBe(false);
+  });
+
+  it('別の IP からは引き続き登録できる（第三者の連投で締め出されない）', async () => {
+    const env = testEnv();
+    await createFirstAdmin(database, PASSWORD_PEPPER, 'admin@example.com', FIRST_PASSWORD);
+    for (let index = 0; index < MAX_SIGNUPS_PER_IP; index += 1) {
+      await signup(env, { email: `user${index}@example.com`, password: SECOND_PASSWORD }, '203.0.113.9');
+    }
+
+    const response = await signup(env, { email: 'other@example.com', password: SECOND_PASSWORD }, '198.51.100.7');
+
+    expect(response.status).toBe(201);
+  });
+
+  it('承認待ちが上限に達したら 429', async () => {
+    const env = testEnv();
+    // 承認待ちを上限まで直接入れる（API 経由だと IP 制限に先に当たる）。
+    const insert = db.prepare(
+      "INSERT INTO users (email, salt, password_hash, created_at, role, status) VALUES (?, 'pbkdf2', 'x', ?, 'user', 'pending')",
+    );
+    for (let index = 0; index < MAX_PENDING_USERS; index += 1) {
+      insert.run(`pending${index}@example.com`, new Date().toISOString());
+    }
+
+    const response = await signup(env, { email: 'over@example.com', password: SECOND_PASSWORD });
+
+    expect(response.status).toBe(429);
+  });
+
+  it('1時間より古い試行は数えない', async () => {
+    const env = testEnv();
+    await createFirstAdmin(database, PASSWORD_PEPPER, 'admin@example.com', FIRST_PASSWORD);
+    const old = Date.now() - 60 * 60 * 1000 - 1000;
+    const insert = db.prepare('INSERT INTO signup_attempts (ip, at) VALUES (?, ?)');
+    for (let index = 0; index < MAX_SIGNUPS_PER_IP; index += 1) insert.run('198.51.100.7', old);
+
+    const response = await signup(env, { email: 'fresh@example.com', password: SECOND_PASSWORD });
+
+    expect(response.status).toBe(201);
+    // 古い行は掃除されている。
+    expect(db.prepare('SELECT COUNT(*) AS n FROM signup_attempts').get()).toEqual({ n: 1 });
   });
 });

@@ -393,3 +393,42 @@ export async function clearFailures(db: D1Database, email: string, ip: string): 
   const key = failureKey(email, ip);
   await db.prepare('DELETE FROM login_failures WHERE email = ? AND ip = ?').bind(key.email, key.ip).run();
 }
+
+// ---- サインアップの制限（issue #122） ----
+
+/** 同じ IP から1時間に作れる「承認待ち」の数。 */
+export const MAX_SIGNUPS_PER_IP = 5;
+/** 承認待ちの総数の上限（承認画面と D1 容量を守る）。 */
+export const MAX_PENDING_USERS = 50;
+/** 試行を数える窓。 */
+const SIGNUP_WINDOW_MS = 60 * 60 * 1000;
+
+/**
+ * サインアップを受け付けてよいか。
+ *
+ * IP ごとの回数と、承認待ちの総数で制限する（issue #122）。未認証で
+ * pending を無限に作れると、管理者の承認画面と D1 容量が埋まる。
+ * 古い試行はこの時点で捨てる（判定に使わない）。
+ */
+export async function signupAllowed(
+  db: D1Database,
+  ip: string,
+  now: number = Date.now(),
+): Promise<boolean> {
+  await db.prepare('DELETE FROM signup_attempts WHERE at <= ?').bind(now - SIGNUP_WINDOW_MS).run();
+  const attempts = await db
+    .prepare('SELECT COUNT(*) AS n FROM signup_attempts WHERE ip = ? AND at > ?')
+    .bind(ip, now - SIGNUP_WINDOW_MS)
+    .first<{ n: number }>();
+  if ((attempts?.n ?? 0) >= MAX_SIGNUPS_PER_IP) return false;
+
+  const pending = await db
+    .prepare("SELECT COUNT(*) AS n FROM users WHERE status = 'pending'")
+    .first<{ n: number }>();
+  return (pending?.n ?? 0) < MAX_PENDING_USERS;
+}
+
+/** 試行を1つ記録する。 */
+export async function recordSignupAttempt(db: D1Database, ip: string, now: number = Date.now()): Promise<void> {
+  await db.prepare('INSERT INTO signup_attempts (ip, at) VALUES (?, ?)').bind(ip, now).run();
+}

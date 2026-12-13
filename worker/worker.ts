@@ -30,6 +30,8 @@ import { gate, clearSessionCookie, clientIp, sessionCookie, sessionUserId } from
 import {
   approveUser,
   clearFailures,
+  recordSignupAttempt,
+  signupAllowed,
   createFirstAdmin,
   createUser,
   findUser,  listUsers,
@@ -280,7 +282,7 @@ app.post('/api/auth/login', async (c) => {
 
 app.post('/api/auth/signup', async (c) => {
   const formPost = isFormPost(c);
-  const fail = (status: 400 | 403 | 409, code: string, message: string) =>
+  const fail = (status: 400 | 403 | 409 | 429, code: string, message: string) =>
     formPost ? c.redirect(`/?auth=${code}`, 303) : c.json({ error: message }, status);
 
   if (!c.env.PASSWORD_PEPPER) return fail(400, 'signup-error', 'パスワード認証が無効です');
@@ -288,6 +290,13 @@ app.post('/api/auth/signup', async (c) => {
   const email = str(body.email, 200).trim();
   const password = str(body.password, 200).normalize('NFKC');
   const token = str(body.token, 200);
+
+  // 未認証で pending を無限に作られないようにする（issue #122）。
+  // 入力の形式エラーより前に数えると、誤入力の連投でも枠を食うので、ここで判定する。
+  const ip = clientIp(c);
+  if (!(await signupAllowed(c.env.DB, ip))) {
+    return fail(429, 'signup-limit', '登録の受け付けが混み合っています。しばらく待ってからお試しください。');
+  }
 
   if (!email.includes('@')) return fail(400, 'signup-email', 'メールアドレスを確認してください');
   const problem = passwordProblem(password, email);
@@ -312,6 +321,7 @@ app.post('/api/auth/signup', async (c) => {
   }
 
   // トークンなし = 一般ユーザー（管理者の承認待ち）
+  await recordSignupAttempt(c.env.DB, ip);
   const id = await createUser(c.env.DB, c.env.PASSWORD_PEPPER, email, password, 'user', 'pending');
   c.header('Set-Cookie', await sessionCookie(c, id));
   if (formPost) return c.redirect('/', 303);
