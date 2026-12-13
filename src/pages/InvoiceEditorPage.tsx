@@ -385,6 +385,9 @@ export function InvoiceEditorPage({ id }: { id: number }) {
       if (!(await save(current))) return;
       const { blob, filename } = await api.downloadPdf(id);
       downloadBlob(blob, filename);
+      // 発行はサーバー側で確定している。手元の status だけを反映するので、
+      // 自動保存の useEffect を走らせない（「未保存」表示と余計な PUT を避ける。issue #127）。
+      if (draftRef.current) skipSave.current = true;
       setDraft((value) => (value ? { ...value, status: 'issued' } : value));
       setNotice('発行済みにしました。訂正する場合は一覧から複製してください。');
     } catch (cause) {
