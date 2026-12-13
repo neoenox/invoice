@@ -26,7 +26,7 @@ import {
 import { renderInvoiceHtml } from '../server/template';
 import { verifyAccess } from './auth';
 import type { Env } from './env';
-import { gate, clearSessionCookie, clientIp, sessionCookie, sessionUserId } from './gate';
+import { gate, clearSessionCookie, clientIp, sessionCookie, sessionIdentity } from './gate';
 import {
   approveUser,
   clearFailures,
@@ -273,7 +273,7 @@ app.post('/api/auth/login', async (c) => {
     return fail(401, 'メールアドレスまたはパスワードが違います');
   }
   await clearFailures(c.env.DB, email, ip);
-  c.header('Set-Cookie', await sessionCookie(c, user.id));
+  c.header('Set-Cookie', await sessionCookie(c, user.id, user.session_version ?? 1));
   if (formPost) return c.redirect('/', 303);
   return c.json({ ok: true, email: user.email });
 });
@@ -303,7 +303,7 @@ app.post('/api/auth/signup', async (c) => {
     if (id === null) {
       return fail(403, 'signup-token', '初回設定は完了しています。サインインしてください。');
     }
-    c.header('Set-Cookie', await sessionCookie(c, id));
+    c.header('Set-Cookie', await sessionCookie(c, id, await sessionVersion(c.env.DB, id)));
     if (formPost) return c.redirect('/', 303);
     return c.json({ ok: true, email, role: 'admin', status: 'active' }, 201);
   }
@@ -313,7 +313,7 @@ app.post('/api/auth/signup', async (c) => {
 
   // トークンなし = 一般ユーザー（管理者の承認待ち）
   const id = await createUser(c.env.DB, c.env.PASSWORD_PEPPER, email, password, 'user', 'pending');
-  c.header('Set-Cookie', await sessionCookie(c, id));
+  c.header('Set-Cookie', await sessionCookie(c, id, await sessionVersion(c.env.DB, id)));
   if (formPost) return c.redirect('/', 303);
   return c.json({ ok: true, email, role: 'user', status: 'pending' }, 201);
 });
@@ -331,16 +331,27 @@ app.post('/api/auth/logout', async (c) => {
  * Access 使用時のユーザー解決は JWT の email を users.email と突合するだけで、
  * 「先頭のユーザー」のような代替はしない（#5）。
  */
+/** セッションの版（`users.session_version`）。行が無ければ 1。 */
+async function sessionVersion(db: D1Database, id: number): Promise<number> {
+  const row = await db
+    .prepare('SELECT session_version FROM users WHERE id = ?')
+    .bind(id)
+    .first<{ session_version: number }>();
+  return row?.session_version ?? 1;
+}
+
 async function accountIdentity(
   c: Context<{ Bindings: Env }>,
 ): Promise<{ id: number; status: UserStatus } | null> {
-  const fromCookie = await sessionUserId(c);
+  const fromCookie = await sessionIdentity(c);
   if (fromCookie) {
-    // 削除済みユーザーの Cookie は無効。実在を確かめてから使う。
-    const row = await c.env.DB.prepare('SELECT id, status FROM users WHERE id = ?')
-      .bind(fromCookie)
-      .first<{ id: number; status: UserStatus }>();
-    return row ?? null;
+    // 削除済みユーザーの Cookie は無効。実在と版を確かめてから使う（issue #114）。
+    const row = await c.env.DB.prepare('SELECT id, status, session_version FROM users WHERE id = ?')
+      .bind(fromCookie.id)
+      .first<{ id: number; status: UserStatus; session_version: number }>();
+    if (!row) return null;
+    if ((row.session_version ?? 1) !== fromCookie.version) return null;
+    return { id: row.id, status: row.status };
   }
   const access = await accessIdentity(c);
   return access.kind === 'user' ? access.user : null;
@@ -523,7 +534,10 @@ app.post('/api/account/password', async (c) => {
   const problem = passwordProblem(next, user.email);
   if (problem) return c.json({ error: problem }, 400);
 
+  // 版を進めて、他の端末の Cookie を失効させる（issue #114）。
   await updatePassword(c.env.DB, c.env.PASSWORD_PEPPER, id, next);
+  // 変更した本人のセッションは切らない（新しい版で署名し直す）。
+  c.header('Set-Cookie', await sessionCookie(c, id, await sessionVersion(c.env.DB, id)));
   return c.json({ ok: true });
 });
 
