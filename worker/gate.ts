@@ -46,26 +46,45 @@ function parseCookies(header: string | null): Record<string, string> {
   return cookies;
 }
 
-/** ログイン中のユーザーID。未ログインなら null。 */
-export async function sessionUserId(c: Context<{ Bindings: Env }>): Promise<number | null> {
+/**
+ * ログイン中のユーザー。未ログインなら null。
+ *
+ * Cookie は `expires.id.version.signature` で、署名対象は `v1:expires:id:version`。
+ * version（`users.session_version`）を含めることで、パスワード変更・管理者リセットで
+ * 発行済みの Cookie を失効させられる（issue #114）。
+ */
+export async function sessionIdentity(
+  c: Context<{ Bindings: Env }>,
+): Promise<{ id: number; version: number } | null> {
   const secret = c.env.SESSION_SECRET;
   if (!secret) return null;
   const raw = parseCookies(c.req.header('cookie') ?? null)[SESSION_COOKIE];
   if (!raw) return null;
-  const [expires, id, signature] = raw.split('.');
-  if (!expires || !id || !signature) return null;
+  const [expires, id, version, signature] = raw.split('.');
+  if (!expires || !id || !version || !signature) return null;
   const userId = Number(id);
+  const sessionVersion = Number(version);
   if (!Number.isFinite(userId) || userId <= 0) return null;
+  if (!Number.isFinite(sessionVersion) || sessionVersion <= 0) return null;
   if (Number(expires) < Date.now()) return null;
-  const expected = await sign(`v1:${expires}:${id}`, secret);
-  return safeEqual(expected, signature) ? userId : null;
+  const expected = await sign(`v1:${expires}:${id}:${version}`, secret);
+  return safeEqual(expected, signature) ? { id: userId, version: sessionVersion } : null;
+}
+
+/** ログイン中のユーザーID。未ログインなら null（版の照合は `gate` が行う）。 */
+export async function sessionUserId(c: Context<{ Bindings: Env }>): Promise<number | null> {
+  return (await sessionIdentity(c))?.id ?? null;
 }
 
 /** セッションCookieの値（`Set-Cookie` にそのまま渡す）。 */
-export async function sessionCookie(c: Context<{ Bindings: Env }>, userId: number): Promise<string> {
+export async function sessionCookie(
+  c: Context<{ Bindings: Env }>,
+  userId: number,
+  version = 1,
+): Promise<string> {
   const expires = String(Date.now() + SESSION_MAX_AGE * 1000);
-  const signature = await sign(`v1:${expires}:${userId}`, c.env.SESSION_SECRET ?? '');
-  return `${SESSION_COOKIE}=${expires}.${userId}.${signature}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${SESSION_MAX_AGE}`;
+  const signature = await sign(`v1:${expires}:${userId}:${version}`, c.env.SESSION_SECRET ?? '');
+  return `${SESSION_COOKIE}=${expires}.${userId}.${version}.${signature}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${SESSION_MAX_AGE}`;
 }
 
 export function clearSessionCookie(): string {
@@ -132,14 +151,16 @@ export async function gate(c: Context<{ Bindings: Env }>, next: Next): Promise<R
     return configError(c);
   }
 
-  const userId = await sessionUserId(c);
-  if (!userId) return signedOut(c, next, false);
+  const session = await sessionIdentity(c);
+  if (!session) return signedOut(c, next, false);
 
   // 署名が正しくても、削除済みのユーザーは未ログイン扱いにする。
-  const row = await c.env.DB.prepare('SELECT status FROM users WHERE id = ?')
-    .bind(userId)
-    .first<{ status: string }>();
+  // パスワード変更などで版が進んでいたら、その Cookie も失効させる（issue #114）。
+  const row = await c.env.DB.prepare('SELECT status, session_version FROM users WHERE id = ?')
+    .bind(session.id)
+    .first<{ status: string; session_version: number }>();
   if (!row) return signedOut(c, next, true);
+  if ((row.session_version ?? 1) !== session.version) return signedOut(c, next, true);
 
   // 承認待ち（pending）のユーザーはログインできてもアプリは使えない。
   if (row.status !== 'active' && isProtectedApiPath(c.req.path)) {

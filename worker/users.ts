@@ -27,6 +27,8 @@ export interface UserRow {
   created_at: string;
   role: UserRole;
   status: UserStatus;
+  /** セッションの版。パスワード変更で進め、古い Cookie を失効させる（issue #114）。 */
+  session_version: number;
 }
 
 const encoder = new TextEncoder();
@@ -322,7 +324,12 @@ export async function approveUser(
   return result.meta.changes > 0;
 }
 
-/** パスワードを差し替える。 */
+/**
+ * パスワードを差し替える。
+ *
+ * `session_version` を進めて、変更前に発行した Cookie を失効させる（issue #114）。
+ * 端末を紛失してパスワードを変えたとき、失った端末のセッションが残らないようにする。
+ */
 export async function updatePassword(
   db: D1Database,
   pepper: string,
@@ -330,7 +337,10 @@ export async function updatePassword(
   password: string,
 ): Promise<void> {
   const stored = await hashPassword(pepper, password);
-  await db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').bind(stored, userId).run();
+  await db
+    .prepare('UPDATE users SET password_hash = ?, session_version = session_version + 1 WHERE id = ?')
+    .bind(stored, userId)
+    .run();
 }
 
 // ---- ログイン失敗の回数制限（D1、15分で失効） ----

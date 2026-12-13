@@ -120,7 +120,8 @@ if (password.length < 12) {
 }
 
 const stored = hashPassword(pepper, password);
-const sql = `UPDATE users SET salt = '${ALGORITHM}', password_hash = ${sqlString(stored)} WHERE email = ${sqlString(email.trim().toLowerCase())};`;
+// セッションの版も進めて、リセット前に発行した Cookie を失効させる（issue #114）。
+const sql = `UPDATE users SET salt = '${ALGORITHM}', password_hash = ${sqlString(stored)}, session_version = session_version + 1 WHERE email = ${sqlString(email.trim().toLowerCase())};`;
 
 if (printOnly) {
   console.log(sql);
