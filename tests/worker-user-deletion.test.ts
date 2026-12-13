@@ -194,8 +194,10 @@ beforeEach(() => {
   kv.store.set('image/3/logo.png', 'other-logo');
   kv.store.set('issued/3/2/hash-other.pdf', 'other-pdf');
 
-  db.prepare('INSERT INTO login_failures (email, count, expires_at) VALUES (?, ?, ?)').run(
+  // 失敗カウンタは「メール + IP」単位（#120）。削除ではメールの全 IP 分を消す。
+  db.prepare('INSERT INTO login_failures (email, ip, count, expires_at) VALUES (?, ?, ?, ?)').run(
     'target@example.com',
+    '203.0.113.9',
     3,
     Date.now() + 900_000,
   );
