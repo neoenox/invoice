@@ -208,6 +208,54 @@ describe('請求書エディタ（実ブラウザ）', () => {
     await page.close();
   }, 60_000);
 
+  it('発行直後に余計な保存が走らない（#127）', async () => {
+    // このテスト専用の下書きを API で作り、発行まで進める（他のテストの下書きを消費しない）。
+    const created = await jsonRequest<{ id: number; number: string }>('/api/invoices', { method: 'POST' });
+    await jsonRequest(`/api/invoices/${created.id}`, {
+      method: 'PUT',
+      body: JSON.stringify({
+        number: created.number,
+        issue_date: '2026-12-08',
+        due_date: '2027-01-31',
+        status: 'draft',
+        customer: { name: '発行テスト商事', department: '', honorific: '御中', postal_code: '', address: '', email: '' },
+        note: '',
+        lines: [{ item_id: null, name: '作業', quantity_milli: 1000, unit: '式', unit_price: 10000, tax_rate: 10 }],
+      }),
+    });
+
+    const page = await open(`#/invoices/${created.id}`);
+    // 発行の前後で飛ぶ保存（PUT）を数える。発行前の同期保存が1回、
+    // 発行後に余計な保存が走ると2回になる（issue #127）。
+    const saves: number[] = [];
+    page.on('request', (request) => {
+      if (request.method() === 'PUT' && request.url().includes(`/api/invoices/${created.id}`)) {
+        saves.push(Date.now());
+      }
+    });
+
+    const pdfButton = await page.waitForSelector('.editor-topbar button.btn-primary', { timeout: 15_000 });
+    if (!pdfButton) {
+      throw new Error('PDF出力ボタンが見つかりません');
+    }
+    await pdfButton.click();
+    await page.waitForSelector('[role="dialog"]', { timeout: 10_000 });
+    await clickByText(page, '.publish-dialog button', '発行してPDFを保存');
+
+    await page.waitForFunction(
+      () => (document.querySelector('.editor-notice')?.textContent ?? '').includes('発行済みにしました'),
+      { timeout: 60_000 },
+    );
+    const afterNotice = saves.length;
+
+    // 自動保存のデバウンス（700ms）を跨いでも、余計な保存は飛ばない。
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+
+    expect(afterNotice).toBe(1);
+    expect(saves).toHaveLength(1);
+    await page.close();
+  }, 90_000);
+
   it('エディタに発行元の要約と設定への導線がある', async () => {
     const page = await open(`#/invoices/${draftId}`);
     await page.waitForSelector('.issuer-summary', { timeout: 15_000 });
