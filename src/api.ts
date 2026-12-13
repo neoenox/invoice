@@ -154,7 +154,7 @@ export const api = {
 
   listItems: (includeArchived = false) =>
     request<Item[]>(`/api/items${includeArchived ? '?include_archived=1' : ''}`),
-  createItem: (body: Pick<Item, 'name' | 'unit' | 'unit_price' | 'tax_rate'>) =>
+  createItem: (body: Pick<Item, 'name' | 'unit' | 'unit_price' | 'tax_rate' | 'tax_category'>) =>
     request<Item>('/api/items', { method: 'POST', body: JSON.stringify(body) }),
   updateItem: (id: number, body: Partial<Item>) =>
     request<Item>(`/api/items/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
