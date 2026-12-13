@@ -1132,6 +1132,10 @@ export async function hashBytes(bytes: Uint8Array): Promise<string> {
  *
  * `expectedRevision`（描画前に読んだ revision）が DB と食い違えば、描画中に内容が変わった
  * ということなので発行しない（issue #40）。status は条件に付けない（再発行 `reissue=1` も通す）。
+ *
+ * 再発行では `expectedIssuedHash`（描画前に読んだ issued_hash）も条件にする（issue #116）。
+ * これが無いと、同じ revision のまま2つの再発行が両方成功し、返した PDF と DB の
+ * `issued_hash` が食い違う。
  */
 export async function markIssued(
   db: D1Database,
@@ -1139,7 +1143,7 @@ export async function markIssued(
   id: number,
   snapshot: { hash: string; key: string; actor?: string | null },
   expectedRevision?: number | null,
-  options: { requireDraft?: boolean } = {},
+  options: { requireDraft?: boolean; expectedIssuedHash?: string | null } = {},
 ): Promise<void> {
   const before = await getInvoice(db, owner, id);
   const expected = expectedRevision ?? before?.revision ?? 1;
@@ -1157,13 +1161,30 @@ export async function markIssued(
       snapshot.actor,
       guard,
     );
+    // 再発行は「描画前に読んだ issued_hash のまま」を条件にする（issue #116）。
+    const hashGuard =
+      options.expectedIssuedHash === undefined
+        ? ''
+        : options.expectedIssuedHash === null
+          ? ' AND issued_hash IS NULL'
+          : ' AND issued_hash = ?';
     const [updated] = await db.batch([
       db
         .prepare(
           `UPDATE invoices SET status = 'issued', issued_at = ?, issued_by = ?, issued_hash = ?, issued_pdf_key = ?, updated_at = ?
-           WHERE id = ? AND owner_id = ? AND revision = ?${options.requireDraft === false ? '' : " AND status = 'draft'"}`,
+           WHERE id = ? AND owner_id = ? AND revision = ?${options.requireDraft === false ? '' : " AND status = 'draft'"}${hashGuard}`,
         )
-        .bind(at, snapshot.actor ?? null, snapshot.hash, snapshot.key, at, id, owner, expected),
+        .bind(
+          at,
+          snapshot.actor ?? null,
+          snapshot.hash,
+          snapshot.key,
+          at,
+          id,
+          owner,
+          expected,
+          ...(hashGuard.endsWith('?') ? [options.expectedIssuedHash] : []),
+        ),
       audit,
     ]);
     if (!applied(updated)) throw new InvoiceConflictError();

@@ -915,6 +915,8 @@ app.post('/api/invoices/:id/pdf', async (c) => {
       // 通常発行は「下書きのときだけ」を条件にし、同じ下書きの二重発行を片方だけにする（issue #96）。
       await repo.markIssued(c.env.DB, owner, id, { hash, key, actor: await actorEmail(c) }, invoice.revision ?? 1, {
         requireDraft: invoice.status !== 'issued' && !reissue,
+        // 発行済みを作り直すときは、描画前に読んだ issued_hash から変わっていないことを条件にする（issue #116）。
+        expectedIssuedHash: invoice.status === 'issued' ? (invoice.issued_hash ?? null) : undefined,
       });
     } catch (error) {
       // 発行できなかった PDF は残さない（KV の孤児を回収する）。

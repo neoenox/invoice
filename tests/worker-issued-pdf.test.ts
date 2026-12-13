@@ -7,6 +7,7 @@ import type { Context } from 'hono';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Env } from '../worker/env';
 import { sessionCookie } from '../worker/gate';
+import * as repo from '../worker/repo';
 import { createFirstAdmin } from '../worker/users';
 import { app } from '../worker/worker';
 
@@ -211,6 +212,30 @@ describe('発行時のスナップショット', () => {
     const row = invoiceRow(invoice.id);
     expect(row.status).toBe('draft');
     expect(row.issued_pdf_key).toBeNull();
+  });
+
+  it('同じ issued_hash を条件にした再発行は片方だけ成功する（#116）', async () => {
+    const invoice = await readyInvoice();
+    expect((await request(`/api/invoices/${invoice.id}/pdf`, { method: 'POST' })).status).toBe(200);
+    const before = invoiceRow(invoice.id);
+    const hash = before.issued_hash!;
+    const ownerId = Number((db.prepare('SELECT id FROM users LIMIT 1').get() as { id: number }).id);
+
+    await repo.markIssued(database, ownerId, invoice.id, { hash: 'h-new-1', key: 'k1' }, before.revision, {
+      requireDraft: false,
+      expectedIssuedHash: hash,
+    });
+
+    // 同じ（古い）hash を条件にした2本目は、revision が同じでも通らない。
+    await expect(
+      repo.markIssued(database, ownerId, invoice.id, { hash: 'h-new-2', key: 'k2' }, before.revision, {
+        requireDraft: false,
+        expectedIssuedHash: hash,
+      }),
+    ).rejects.toThrow(repo.InvoiceConflictError);
+
+    // 先に成功した側のハッシュが残る（後勝ちで上書きされない）。
+    expect(invoiceRow(invoice.id).issued_hash).toBe('h-new-1');
   });
 
   it('宛名が空なら発行しない', async () => {
