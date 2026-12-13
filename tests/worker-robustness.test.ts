@@ -119,64 +119,71 @@ async function send(
   );
 }
 
+/** 失敗回数の記録は「メール + IP」単位（#120）。この file は1つの IP からの試行として扱う。 */
+const LOGIN_IP = '198.51.100.7';
+
+/** ログイン経路のリクエスト。失敗回数の単位を固定するため IP ヘッダを付ける。 */
+const LOGIN_HEADERS = { 'Content-Type': 'application/json', 'CF-Connecting-IP': LOGIN_IP };
+
 function failures(email: string): { count: number; expires_at: number } | undefined {
-  return db.prepare('SELECT count, expires_at FROM login_failures WHERE email = ?').get(email) as
-    | { count: number; expires_at: number }
-    | undefined;
+  return db
+    .prepare('SELECT count, expires_at FROM login_failures WHERE email = ? AND ip = ?')
+    .get(email, LOGIN_IP) as { count: number; expires_at: number } | undefined;
 }
 
 describe('ログイン失敗の回数制限（#44）', () => {
   it('並行に10回失敗しても取りこぼさず、上限に達する', async () => {
-    await Promise.all(Array.from({ length: 10 }, () => recordFailure(database, 'Attack@Example.com')));
+    await Promise.all(Array.from({ length: 10 }, () => recordFailure(database, 'Attack@Example.com', LOGIN_IP)));
 
     // 正規化した email で1行に集約され、10回すべてが数えられている。
     expect(failures('attack@example.com')?.count).toBe(10);
-    expect(await tooManyAttempts(database, 'attack@example.com')).toBe(true);
+    expect(await tooManyAttempts(database, 'attack@example.com', LOGIN_IP)).toBe(true);
     // 大文字・空白違いでも同じ行を見る。
-    expect(await tooManyAttempts(database, ' Attack@EXAMPLE.com ')).toBe(true);
+    expect(await tooManyAttempts(database, ' Attack@EXAMPLE.com ', LOGIN_IP)).toBe(true);
   });
 
   it('8回目の失敗で制限に入る', async () => {
     for (let attempt = 1; attempt <= 7; attempt += 1) {
-      await recordFailure(database, 'user@example.com');
-      expect(await tooManyAttempts(database, 'user@example.com')).toBe(false);
+      await recordFailure(database, 'user@example.com', LOGIN_IP);
+      expect(await tooManyAttempts(database, 'user@example.com', LOGIN_IP)).toBe(false);
     }
-    await recordFailure(database, 'user@example.com');
-    expect(await tooManyAttempts(database, 'user@example.com')).toBe(true);
+    await recordFailure(database, 'user@example.com', LOGIN_IP);
+    expect(await tooManyAttempts(database, 'user@example.com', LOGIN_IP)).toBe(true);
   });
 
   it('ログインに成功したら記録を消す', async () => {
-    await recordFailure(database, 'user@example.com');
-    await recordFailure(database, 'user@example.com');
+    await recordFailure(database, 'user@example.com', LOGIN_IP);
+    await recordFailure(database, 'user@example.com', LOGIN_IP);
 
-    await clearFailures(database, 'user@example.com');
+    await clearFailures(database, 'user@example.com', LOGIN_IP);
 
     expect(failures('user@example.com')).toBeUndefined();
-    expect(await tooManyAttempts(database, 'user@example.com')).toBe(false);
+    expect(await tooManyAttempts(database, 'user@example.com', LOGIN_IP)).toBe(false);
   });
 
   it('期限切れの記録は数えず、次の失敗で1から数え直す', async () => {
     const expiredAt = Date.now() - 1000;
-    db.prepare('INSERT INTO login_failures (email, count, expires_at) VALUES (?, ?, ?)').run(
+    db.prepare('INSERT INTO login_failures (email, ip, count, expires_at) VALUES (?, ?, ?, ?)').run(
       'user@example.com',
+      LOGIN_IP,
       9,
       expiredAt,
     );
 
-    expect(await tooManyAttempts(database, 'user@example.com')).toBe(false);
+    expect(await tooManyAttempts(database, 'user@example.com', LOGIN_IP)).toBe(false);
 
-    await recordFailure(database, 'user@example.com');
+    await recordFailure(database, 'user@example.com', LOGIN_IP);
     const row = failures('user@example.com');
     expect(row?.count).toBe(1);
     expect(row?.expires_at).toBeGreaterThan(Date.now());
-    expect(await tooManyAttempts(database, 'user@example.com')).toBe(false);
+    expect(await tooManyAttempts(database, 'user@example.com', LOGIN_IP)).toBe(false);
   });
 
   it('ログイン経由の失敗も D1 に記録され、上限で 429 になる', async () => {
     const login = () =>
       app.request(
         'https://invoice.example.com/api/auth/login',
-        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: 'nobody@example.com', password: 'wrong-password-1' }) },
+        { method: 'POST', headers: LOGIN_HEADERS, body: JSON.stringify({ email: 'nobody@example.com', password: 'wrong-password-1' }) },
         env(),
       );
 
@@ -191,12 +198,12 @@ describe('ログイン失敗の回数制限（#44）', () => {
   it('ログインに成功すると失敗の記録が消える（経路の確認）', async () => {
     const password = 'correct-horse-battery';
     await createUser(database, PASSWORD_PEPPER, 'ok@example.com', password, 'admin', 'active');
-    await recordFailure(database, 'ok@example.com');
+    await recordFailure(database, 'ok@example.com', LOGIN_IP);
     expect(failures('ok@example.com')?.count).toBe(1);
 
     const response = await app.request(
       'https://invoice.example.com/api/auth/login',
-      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: 'ok@example.com', password }) },
+      { method: 'POST', headers: LOGIN_HEADERS, body: JSON.stringify({ email: 'ok@example.com', password }) },
       env(),
     );
 
@@ -285,7 +292,7 @@ describe('リクエストサイズの事前制限（#47）', () => {
       'https://invoice.example.com/api/auth/login',
       {
         method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'CF-Connecting-IP': LOGIN_IP },
         body: 'email=nobody%40example.com&password=wrong-password-1',
       },
       env(),

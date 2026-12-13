@@ -333,15 +333,30 @@ export async function updatePassword(
 export const MAX_LOGIN_FAILURES = 8;
 /** 失敗を数える窓。最後の失敗から15分。 */
 const FAILURE_WINDOW_MS = 15 * 60 * 1000;
+/** `login_failures.ip` に入れる値の最大長（IPv6 の最長が 45 文字）。 */
+const MAX_IP_LENGTH = 45;
+
+/**
+ * 記録の単位は「メール + IP」（issue #120）。
+ *
+ * メール単体だと、第三者が任意のメールで失敗を積むだけで本人を締め出せる。
+ * 呼び出し側（`clientIp`）で検証済みだが、ここでも長さと空を潰して
+ * 想定外の値で行が増えないようにする。
+ */
+function failureKey(email: string, ip: string): { email: string; ip: string } {
+  const normalized = ip.trim().toLowerCase().slice(0, MAX_IP_LENGTH);
+  return { email: normalizeEmail(email), ip: normalized || 'unknown' };
+}
 
 /**
  * 期限切れの行は数えない（次の失敗時に 1 へ戻る）。
  * 判定は `expires_at > now` を SQL 側で行うので、期限切れの掃除は不要。
  */
-export async function tooManyAttempts(db: D1Database, email: string): Promise<boolean> {
+export async function tooManyAttempts(db: D1Database, email: string, ip: string): Promise<boolean> {
+  const key = failureKey(email, ip);
   const row = await db
-    .prepare('SELECT count FROM login_failures WHERE email = ? AND expires_at > ?')
-    .bind(normalizeEmail(email), Date.now())
+    .prepare('SELECT count FROM login_failures WHERE email = ? AND ip = ? AND expires_at > ?')
+    .bind(key.email, key.ip, Date.now())
     .first<{ count: number }>();
   return (row?.count ?? 0) >= MAX_LOGIN_FAILURES;
 }
@@ -352,21 +367,23 @@ export async function tooManyAttempts(db: D1Database, email: string): Promise<bo
  * 「読んで足して書く」を分けると同時試行で取りこぼすので、1文の upsert で加算する。
  * 期限切れの行は count を 1 に戻し、窓を引き直す。
  */
-export async function recordFailure(db: D1Database, email: string): Promise<void> {
+export async function recordFailure(db: D1Database, email: string, ip: string): Promise<void> {
+  const key = failureKey(email, ip);
   const now = Date.now();
   const expiresAt = now + FAILURE_WINDOW_MS;
   await db
     .prepare(
-      `INSERT INTO login_failures (email, count, expires_at) VALUES (?, 1, ?)
-       ON CONFLICT(email) DO UPDATE SET
+      `INSERT INTO login_failures (email, ip, count, expires_at) VALUES (?, ?, 1, ?)
+       ON CONFLICT(email, ip) DO UPDATE SET
          count = CASE WHEN login_failures.expires_at < ? THEN 1 ELSE login_failures.count + 1 END,
          expires_at = ?`,
     )
-    .bind(normalizeEmail(email), expiresAt, now, expiresAt)
+    .bind(key.email, key.ip, expiresAt, now, expiresAt)
     .run();
 }
 
-/** ログインに成功したら失敗の記録を消す。 */
-export async function clearFailures(db: D1Database, email: string): Promise<void> {
-  await db.prepare('DELETE FROM login_failures WHERE email = ?').bind(normalizeEmail(email)).run();
+/** ログインに成功したら失敗の記録を消す（その IP の分だけ。他人の失敗は残す）。 */
+export async function clearFailures(db: D1Database, email: string, ip: string): Promise<void> {
+  const key = failureKey(email, ip);
+  await db.prepare('DELETE FROM login_failures WHERE email = ? AND ip = ?').bind(key.email, key.ip).run();
 }

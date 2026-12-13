@@ -72,6 +72,25 @@ export function clearSessionCookie(): string {
   return `${SESSION_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`;
 }
 
+/** ログイン失敗の記録に使うクライアント IP（issue #120）。
+ *
+ * 本番は Cloudflare Workers なので `CF-Connecting-IP` をそのまま使う。
+ * これは Cloudflare が付与する値で、クライアントの指定では上書きできない。
+ * `X-Forwarded-For` は詐称できるため見ない（見ると失敗回数の制限を迂回できる）。
+ * ヘッダが無い・形式が想定外（ローカル実行を含む）なら 'unknown' に寄せて、
+ * 1つの単位にまとめる（キーが無制限に増えないようにする）。
+ */
+const IPV4 = /^(\d{1,3}\.){3}\d{1,3}$/;
+const IPV6 = /^[0-9a-f]{0,4}(:[0-9a-f]{0,4}){2,7}$/i;
+/** IPv6 の最長は 45 文字。それより長い値は IP ではない。 */
+const MAX_IP_LENGTH = 45;
+
+export function clientIp(c: Context<{ Bindings: Env }>): string {
+  const header = (c.req.header('cf-connecting-ip') ?? '').trim().toLowerCase();
+  if (!header || header.length > MAX_IP_LENGTH) return 'unknown';
+  return IPV4.test(header) || IPV6.test(header) ? header : 'unknown';
+}
+
 /** 認証なしで通してよいホスト（開発モードのときだけ使う）。 */
 const DEV_HOSTS = new Set(['localhost', '127.0.0.1', '::1']);
 

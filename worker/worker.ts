@@ -25,7 +25,7 @@ import {
 import { renderInvoiceHtml } from '../server/template';
 import { verifyAccess } from './auth';
 import type { Env } from './env';
-import { gate, clearSessionCookie, sessionCookie, sessionUserId } from './gate';
+import { gate, clearSessionCookie, clientIp, sessionCookie, sessionUserId } from './gate';
 import {
   approveUser,
   clearFailures,
@@ -259,16 +259,19 @@ app.post('/api/auth/login', async (c) => {
   const password = str(body.password, 200).normalize('NFKC');
   if (!email || !password) return fail(400, 'メールアドレスとパスワードを入力してください');
 
-  if (await tooManyAttempts(c.env.DB, email)) {
+  // 失敗回数は「メール + IP」で数える（issue #120）。
+  // メール単体だと、第三者が任意のメールで失敗を積むだけで本人を締め出せる。
+  const ip = clientIp(c);
+  if (await tooManyAttempts(c.env.DB, email, ip)) {
     return fail(429, '失敗が続いています。15分ほど待ってからお試しください。');
   }
   const user = await findUser(c.env.DB, email);
   const valid = user ? await verifyPassword(c.env.PASSWORD_PEPPER, user.password_hash, password) : false;
   if (!user || !valid) {
-    await recordFailure(c.env.DB, email);
+    await recordFailure(c.env.DB, email, ip);
     return fail(401, 'メールアドレスまたはパスワードが違います');
   }
-  await clearFailures(c.env.DB, email);
+  await clearFailures(c.env.DB, email, ip);
   c.header('Set-Cookie', await sessionCookie(c, user.id));
   if (formPost) return c.redirect('/', 303);
   return c.json({ ok: true, email: user.email });
