@@ -942,8 +942,13 @@ app.post('/api/invoices/:id/pdf', async (c) => {
 app.get('/assets/:name', async (c) => {
   const name = c.req.param('name');
   if (!/^(logo|hanko)(-[a-f0-9]{12})?\.(png|jpg)$/.test(name)) return c.env.ASSETS.fetch(c.req.raw);
-  const owner = await accountUserId(c);
-  if (!owner) return c.json({ error: 'ログインが必要です' }, 401);
+  // `/api/*` のミドルウェアは `/assets` に効かないので、ここでも状態を見る（issue #124）。
+  const account = await accountIdentity(c);
+  if (!account) return c.json({ error: 'ログインが必要です' }, 401);
+  if (account.status !== 'active') {
+    return c.json({ error: '管理者の承認待ちです。承認されるまでお待ちください。' }, 403);
+  }
+  const owner = account.id;
   const bytes = (await c.env.ASSETS_KV.get(imageKey(owner, name), 'arrayBuffer')) as ArrayBuffer | null;
   if (!bytes) return c.env.ASSETS.fetch(c.req.raw);
   return new Response(bytes, {
