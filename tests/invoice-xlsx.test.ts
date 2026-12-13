@@ -252,17 +252,20 @@ describe('invoiceXlsxSpec', () => {
     // H 列は罫線だけの空セル（値は持たない）。
     expect(cells.get('H13')).toMatchObject({ number: null, text: null });
 
-    // 16行目が空行、17行目から小計・消費税・合計（右）と備考・振込先（左）。
+    // 16行目が空行、17行目から小計・税率ごとの対価額と税額・合計（右）と備考・振込先（左）。
     expect([text('G17'), number('H17')]).toEqual(['小計', 27300]);
-    expect([text('G18'), number('H18')]).toEqual(['消費税（10%）', 2500]);
-    expect([text('G19'), number('H19')]).toEqual(['消費税（8%）', 120]);
-    expect([text('G20'), number('H20')]).toEqual(['非課税対象', 800]);
-    expect([text('G21'), number('H21')]).toEqual(['合計（税込）', 29920]);
+    // 適格請求書の「税率ごとに区分して合計した対価の額」と税額（issue #118）。
+    expect([text('G18'), number('H18')]).toEqual(['10%対象（税抜）', 25000]);
+    expect([text('G19'), number('H19')]).toEqual(['消費税（10%）', 2500]);
+    expect([text('G20'), number('H20')]).toEqual(['8%対象（税抜）', 1500]);
+    expect([text('G21'), number('H21')]).toEqual(['消費税（8%）', 120]);
+    expect([text('G22'), number('H22')]).toEqual(['非課税対象', 800]);
+    expect([text('G23'), number('H23')]).toEqual(['合計（税込）', 29920]);
     expect([text('A17'), text('A18')]).toEqual(['備考', 'お世話になっております。']);
     expect([text('A20'), text('A21')]).toEqual(['お振込先', 'みずほ銀行 本店 普通 1234567']);
 
     // 末尾の注記。
-    expect(text('A22')).toBe('※ 消費税は税率ごとに対価額を合計し、1円未満を切り捨てております。');
+    expect(text('A24')).toBe('※ 消費税は税率ごとに対価額を合計し、1円未満を切り捨てております。');
   });
 
   it('セル結合を帳票の区切りに合わせて指定する', () => {
@@ -291,7 +294,7 @@ describe('invoiceXlsxSpec', () => {
       'A18:F18',
       'A20:F20',
       'A21:F21',
-      'A22:H22',
+      'A24:H24',
     ]);
   });
 
@@ -396,12 +399,12 @@ describe('createStyledXlsx + invoiceXlsxSpec', () => {
     expect(style('H13').border).toContain('<bottom style="thin">');
     expect(style('B13').fill).not.toContain('solid');
     expect(style('B14').fill).toContain('FFFAFBFC');
-    // 合計行は塗り + 上下 medium、11pt 太字。
-    expect(style('G21').fill).toContain('FFF3F5F8');
-    expect(style('G21').border).toContain('<top style="medium">');
-    expect(style('G21').border).toContain('<bottom style="medium">');
-    expect(style('G21').font).toContain('<b/>');
-    expect(style('G21').font).toContain('<sz val="11"/>');
+    // 合計行は塗り + 上下 medium、11pt 太字（税率ごとの対価額が増えて 23 行目）。
+    expect(style('G23').fill).toContain('FFF3F5F8');
+    expect(style('G23').border).toContain('<top style="medium">');
+    expect(style('G23').border).toContain('<bottom style="medium">');
+    expect(style('G23').font).toContain('<b/>');
+    expect(style('G23').font).toContain('<sz val="11"/>');
 
     // 金額・数量は数値セル + 表示形式。
     expect(cells.get('G10')).toMatchObject({ number: 29920, text: null });

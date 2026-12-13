@@ -49,8 +49,29 @@ describe('帳票の記載要件', () => {
     );
     expect(html).toContain('登録番号：T1234567890123');
     expect(html).toContain('2026年12月8日');
+    // 税率ごとの対価の額と税額の両方（issue #118）。
+    expect(html).toContain('10%対象（税抜）');
     expect(html).toContain('消費税（10%）');
+    expect(html).toContain('100,000');
     expect(html).toContain('10,000');
+  });
+
+  it('10% と 8% が混在しても、税率ごとの対価の額をそれぞれ出す（#118）', () => {
+    const html = renderInvoiceHtml(
+      invoice([
+        { item_id: null, name: '作業', quantity_milli: 1000, unit: '式', unit_price: 100_000, tax_rate: 10 },
+        { item_id: null, name: '食品', quantity_milli: 1000, unit: '個', unit_price: 50_000, tax_rate: 8 },
+      ]),
+      settings,
+    );
+
+    // 対価の額 → 税額の順で、税率ごとに並ぶ。
+    expect(html).toContain('<th>10%対象（税抜）</th><td>100,000</td>');
+    expect(html).toContain('<th>消費税（10%）</th><td>10,000</td>');
+    expect(html).toContain('<th>8%対象（税抜）</th><td>50,000</td>');
+    expect(html).toContain('<th>消費税（8%）</th><td>4,000</td>');
+    // 対価の額の合計は小計と一致する。
+    expect(html).toContain('<th>小計（税抜）</th><td>¥150,000</td>');
   });
 
   it('軽減税率（8%）の明細には ※ を付け、注記を出す', () => {

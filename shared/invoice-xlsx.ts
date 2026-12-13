@@ -314,8 +314,12 @@ export function invoiceXlsxSpec(invoice: Invoice, settings: Settings): SheetSpec
   const rightLines: { label: string; amount: number; grand: boolean }[] = [
     { label: '小計', amount: totals.subtotal, grand: false },
   ];
+  // 適格請求書の「税率ごとに区分して合計した対価の額」と税額（issue #118）。
   for (const group of totals.taxGroups) {
-    if (group.rate > 0) rightLines.push({ label: `消費税（${group.rate}%）`, amount: group.tax, grand: false });
+    if (group.rate > 0) {
+      rightLines.push({ label: `${group.rate}%対象（税抜）`, amount: group.base, grand: false });
+      rightLines.push({ label: `消費税（${group.rate}%）`, amount: group.tax, grand: false });
+    }
   }
   // 0% は PDF と同じく税区分ごとに対価額を出す（非課税 / 不課税 / 免税 / 対象外）。
   const taxFreeByCategory = new Map<string, number>();
