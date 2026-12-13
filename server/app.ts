@@ -326,6 +326,11 @@ export function createApp(dataDir: string): AppContext {
     const invoice = getInvoice(db, id);
     if (!invoice) return res.status(404).json({ error: '請求書が見つかりません' });
     if (!invoice.customer.name.trim()) return res.status(400).json({ error: '宛名を入力してください' });
+    // 発行元の会社名が空だと、誰が発行したか分からない証憑になる（issue #109）。
+    const pdfSettings = getSettings(db);
+    if (!pdfSettings.company_name.trim()) {
+      return res.status(400).json({ error: '発行元の会社名を設定してください（設定 → 発行元）' });
+    }
     if (!invoice.lines.length) return res.status(400).json({ error: '明細を1行以上入力してください' });
 
     // 発行済みは保存済み PDF を返す（issue #95）。?reissue=1 で明示的に作り直す。
