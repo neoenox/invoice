@@ -144,7 +144,7 @@ const SETTINGS: Settings = {
   address: '東京都渋谷区1-2-3',
   tel: '03-1234-5678',
   email: 'info@example.com',
-  registration_no: 'T1234567890123',
+  registration_no: 'T1234567890122',
   bank_info: 'みずほ銀行 本店 普通 1234567',
   default_note: '',
   show_net_amount: 0,
@@ -221,7 +221,7 @@ describe('invoiceXlsxSpec', () => {
     expect(text('G5')).toBe('自社株式会社');
     expect(text('G6')).toBe('東京都渋谷区1-2-3');
     expect(text('G7')).toBe('TEL 03-1234-5678');
-    expect(text('G8')).toBe('登録番号：T1234567890123');
+    expect(text('G8')).toBe('登録番号：T1234567890122');
 
     // 10行目: ご請求金額（税込合計は数値セル）。
     expect(text('A10')).toBe('ご請求金額');

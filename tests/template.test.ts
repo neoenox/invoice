@@ -12,7 +12,7 @@ const settings: Settings = {
   address: '東京都新宿区1-2-3',
   tel: '03-0000-0000',
   email: 'billing@example.com',
-  registration_no: 'T1234567890123',
+  registration_no: 'T1234567890122',
   bank_info: '',
   default_note: '',
   show_net_amount: 0,
@@ -47,7 +47,7 @@ describe('帳票の記載要件', () => {
       ]),
       settings,
     );
-    expect(html).toContain('登録番号：T1234567890123');
+    expect(html).toContain('登録番号：T1234567890122');
     expect(html).toContain('2026年12月8日');
     // 税率ごとの対価の額と税額の両方（issue #118）。
     expect(html).toContain('10%対象（税抜）');
