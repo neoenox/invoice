@@ -129,7 +129,7 @@ beforeAll(async () => {
   draftId = await createInvoice('下書き商事');
   await jsonRequest('/api/settings', {
     method: 'PUT',
-    body: JSON.stringify({ company_name: 'テスト事務所', registration_no: 'T1234567890123' }),
+    body: JSON.stringify({ company_name: 'テスト事務所', registration_no: 'T1234567890122' }),
   });
   mobileDraftId = await createInvoice('スマホ商事');
 
@@ -310,7 +310,7 @@ describe('請求書エディタ（実ブラウザ）', () => {
 
     const summary = await page.$eval('.issuer-summary', (element) => element.textContent ?? '');
     expect(summary).toContain('テスト事務所');
-    expect(summary).toContain('T1234567890123');
+    expect(summary).toContain('T1234567890122');
     expect(await page.$eval('.issuer-summary a', (element) => element.getAttribute('href'))).toBe('#/settings');
 
     await page.close();

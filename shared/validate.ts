@@ -40,11 +40,30 @@ export function itemTaxCategory(taxRate: number, value: unknown): string {
 }
 
 /**
- * 適格請求書発行事業者の登録番号は「T」+ 13桁の数字。
+ * 登録番号の検査用数字（末尾1桁）。
+ *
+ * 国税庁の仕様: 先頭12桁について奇数桁は1倍・偶数桁は2倍し、それぞれの積の
+ * 各桁を足し合わせた合計 S から `9 - (S mod 9)` を求める（issue #117）。
+ */
+function registrationCheckDigit(digits: string): number {
+  let sum = 0;
+  for (let index = 0; index < 12; index += 1) {
+    const product = Number(digits[index]) * (index % 2 === 0 ? 1 : 2);
+    sum += Math.floor(product / 10) + (product % 10);
+  }
+  return 9 - (sum % 9);
+}
+
+/**
+ * 適格請求書発行事業者の登録番号は「T」+ 13桁の数字で、末尾は検査用数字。
  * 空欄は「未登録事業者」として許す（帳票にはその旨を出す）。
+ *
+ * 形式だけでなく検査用数字まで見る（issue #117）。ただし実在性（登録が有効か）は
+ * 国税庁の公表情報との照合が必要で、ここでは確かめていない。
  */
 export function isValidRegistrationNo(value: string): boolean {
-  return /^T\d{13}$/.test(value);
+  if (!/^T\d{13}$/.test(value)) return false;
+  return registrationCheckDigit(value.slice(1, 13)) === Number(value[13]);
 }
 
 /** 全角の T / 数字を半角に揃える（日本語 IME 対策）。 */

@@ -173,7 +173,7 @@ export function SettingsPage() {
             <span>登録番号（インボイス）</span>
             <input
               className="input"
-              placeholder="T1234567890123"
+              placeholder="T1234567890122"
               value={settings.registration_no}
               onChange={(event) => patch('registration_no', event.target.value)}
             />

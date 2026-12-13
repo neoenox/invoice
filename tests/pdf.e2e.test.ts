@@ -84,7 +84,7 @@ beforeAll(async () => {
       address: '東京都新宿区1-2-3',
       tel: '03-0000-0000',
       email: 'billing@example.com',
-      registration_no: 'T1234567890123',
+      registration_no: 'T1234567890122',
       bank_info: 'テスト銀行 本店 普通 1234567 テストジムショ',
       default_note: '',
     }),
@@ -118,7 +118,7 @@ describe('請求書PDF', () => {
     expect(text).toContain('20,000');
     expect(text).toContain('8,640');
     expect(text).toContain('336,640');
-    expect(text).toContain('T1234567890123');
+    expect(text).toContain('T1234567890122');
 
     expect(text).not.toContain('127.0.0.1');
     expect(text).not.toContain('about:blank');

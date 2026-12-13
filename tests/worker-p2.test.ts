@@ -333,7 +333,7 @@ describe('クロスサイトからの状態変更を拒否する（#14）', () =
 describe('適格請求書の入力（#20）', () => {
   it('登録番号が T + 13桁でなければ 400', async () => {
     const userId = addUser('admin@example.com', 'admin');
-    for (const value of ['1234567890123', 'T123', 'T12345678901234', 'X1234567890123']) {
+    for (const value of ['1234567890123', 'T123', 'T12345678901224', 'X1234567890123', 'T1234567890123']) {
       const response = await send('PUT', '/api/settings', userId, { registration_no: value });
       expect(response.status).toBe(400);
     }
@@ -341,13 +341,23 @@ describe('適格請求書の入力（#20）', () => {
 
   it('全角の T と数字は半角に揃えて保存する', async () => {
     const userId = addUser('admin@example.com', 'admin');
-    const response = await send('PUT', '/api/settings', userId, { registration_no: 'ｔ１２３４５６７８９０１２３' });
+    const response = await send('PUT', '/api/settings', userId, { registration_no: 'ｔ１２３４５６７８９０１２２' });
     expect(response.status).toBe(200);
 
     const row = db.prepare('SELECT registration_no FROM user_settings WHERE user_id = ?').get(userId) as unknown as {
       registration_no: string;
     };
-    expect(row.registration_no).toBe('T1234567890123');
+    expect(row.registration_no).toBe('T1234567890122');
+  });
+
+  it('検査用数字が合わない登録番号は 400（#117）', async () => {
+    const userId = addUser('admin@example.com', 'admin');
+    // 123456789012 の検査用数字は 2。末尾を 3 にすると合わない。
+    const response = await send('PUT', '/api/settings', userId, { registration_no: 'T1234567890123' });
+
+    expect(response.status).toBe(400);
+    expect(((await response.json()) as { error: string }).error).toContain('登録番号');
+    expect(db.prepare('SELECT COUNT(*) AS n FROM user_settings WHERE user_id = ?').get(userId)).toEqual({ n: 0 });
   });
 
   it('空の登録番号は許す（未登録事業者）', async () => {
