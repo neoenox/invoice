@@ -69,11 +69,22 @@ export function formatDateJa(isoDate: string): string {
   return `${Number(match[1])}年${Number(match[2])}月${Number(match[3])}日`;
 }
 
+/**
+ * 日本時間（Asia/Tokyo）の `YYYY-MM-DD`。
+ *
+ * Cloudflare Workers は UTC で動くので、ローカル時刻（`getFullYear()` など）に頼ると
+ * JST 0:00〜8:59 のあいだ前日になり、新規作成・複製・採番（`YYYYMM-NNN`）や
+ * 出力ファイル名が1日ずれる（issue #107）。ローカル版（JST の PC）でも同じ結果になる。
+ */
+const JST_DATE = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Asia/Tokyo',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+
 export function todayISO(now = new Date()): string {
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
+  return JST_DATE.format(now);
 }
 
 /** 指定日から monthOffset か月後の月末日を ISO 日付で返す。 */
