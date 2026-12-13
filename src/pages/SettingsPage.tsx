@@ -37,6 +37,31 @@ export function SettingsPage() {
       .catch((cause: Error) => setError(cause.message));
   }, []);
 
+  /**
+   * 未保存の変更があるか。
+   * 画像の選択・削除も保存対象なので、判定に含める（早期 return より前で使うため関数にまとめる）。
+   */
+  const hasUnsavedChanges =
+    settings !== null &&
+    original !== null &&
+    (logoData !== null ||
+      hankoData !== null ||
+      logoCleared ||
+      hankoCleared ||
+      settings.show_net_amount !== original.show_net_amount ||
+      EDITABLE_KEYS.some((key) => settings[key] !== original[key]));
+
+  /** 未保存のままタブを閉じようとしたら確認する（issue #110）。 */
+  useEffect(() => {
+    if (!hasUnsavedChanges) return;
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [hasUnsavedChanges]);
+
   if (!settings) {
     return (
       <div className="page">
@@ -111,15 +136,7 @@ export function SettingsPage() {
     }
   };
 
-  /** 画像の選択・削除も保存対象なので未保存判定に含める。 */
-  const dirty =
-    original !== null &&
-    (logoData !== null ||
-      hankoData !== null ||
-      logoCleared ||
-      hankoCleared ||
-      settings.show_net_amount !== original.show_net_amount ||
-      EDITABLE_KEYS.some((key) => settings[key] !== original[key]));
+  const dirty = hasUnsavedChanges;
   const saveDisabled = !dirty || saving;
 
   const logoSrc = logoData ?? (!logoCleared && settings.logo_file ? `/assets/${settings.logo_file}` : null);
