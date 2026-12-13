@@ -470,6 +470,32 @@ describe('請求書一覧（実ブラウザ）', () => {
     expect(invoice.status).toBe('draft');
     await page.close();
   }, 60_000);
+
+  it('発行済みの行に削除ボタンはなく、API 直叩きも 409 で拒否される（#119）', async () => {
+    const page = await open('#/invoices');
+    await page.waitForSelector('table.table tbody tr', { timeout: 15_000 });
+
+    const actions = await page.evaluate((ids) => {
+      const rows = Array.from(document.querySelectorAll('table.table tbody tr'));
+      const texts = (id: number) => {
+        const row = rows.find((element) => element.querySelector(`a[href="#/invoices/${id}"]`));
+        return Array.from(row?.querySelectorAll('td.actions button') ?? []).map((button) => button.textContent?.trim() ?? '');
+      };
+      return { issued: texts(ids.issued), draft: texts(ids.draft) };
+    }, { issued: issuedId, draft: draftId });
+
+    // 発行済みは証憑なので消せない（訂正は複製）。下書きは従来どおり消せる。
+    expect(actions.issued).not.toContain('削除');
+    expect(actions.draft).toContain('削除');
+
+    // UI を迂回して API を直接叩いても拒否され、請求書は残る。
+    const response = await fetch(`${base}/api/invoices/${issuedId}`, { method: 'DELETE' });
+    expect(response.status).toBe(409);
+    expect(((await response.json()) as { error: string }).error).toContain('発行済み');
+    const kept = (await (await fetch(`${base}/api/invoices/${issuedId}`)).json()) as { status: string };
+    expect(kept.status).toBe('issued');
+    await page.close();
+  }, 60_000);
 });
 
 describe('キーボードと読み上げ（実ブラウザ）', () => {

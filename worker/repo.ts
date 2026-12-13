@@ -1073,6 +1073,9 @@ export async function deleteInvoice(
   return withAuditLease(db, owner, async () => {
     const before = await getInvoice(db, owner, id);
     if (!before) return false;
+    // 発行済みは証憑なので消さない（訂正は複製。issue #119）。
+    // 消していないので削除の監査イベントも残さない。
+    if (before.status === 'issued') throw new InvoiceLockedError();
     // 履歴を先に残してから削除する（明細は ON DELETE CASCADE で消える）。
     const audit = await auditStatement(
       db,

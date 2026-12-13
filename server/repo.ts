@@ -371,6 +371,13 @@ export function duplicateInvoice(db: DatabaseSync, id: number): Invoice | null {
 }
 
 export function deleteInvoice(db: DatabaseSync, id: number): boolean {
+  // SAFETY: `SELECT status` の戻り値は status 列だけを持つ（行が無ければ undefined）。
+  const row = db.prepare('SELECT status FROM invoices WHERE id = ?').get(id) as unknown as
+    | { status: string }
+    | undefined;
+  if (!row) return false;
+  // 発行済みは証憑なので消さない（訂正は複製。issue #119）。
+  if (row.status === 'issued') throw new InvoiceLockedError();
   const result = db.prepare('DELETE FROM invoices WHERE id = ?').run(id);
   return result.changes > 0;
 }

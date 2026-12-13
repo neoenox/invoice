@@ -224,6 +224,35 @@ describe('発行済みの不変性', () => {
   });
 });
 
+describe('発行済みの削除（#119）', () => {
+  it('発行済みは DELETE を 409 で拒否し、DB から消えない', async () => {
+    const invoice = await createDraft();
+    const body = invoiceBody(invoice, {
+      customer: { ...invoice.customer, name: '株式会社テスト' },
+      lines: [{ item_id: null, name: '作業', quantity_milli: 1000, unit: '式', unit_price: 10000, tax_rate: 10 }],
+    });
+    expect((await putInvoice(invoice.id, body)).status).toBe(200);
+    await setInvoiceStatus(database, owner, invoice.id, 'issued');
+
+    const response = await call('DELETE', `/api/invoices/${invoice.id}`);
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: LOCKED_MESSAGE });
+    // 監査ログの削除イベントも残さない（消していないので）。
+    expect(db.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE action = 'delete'").get()).toEqual({ n: 0 });
+    expect((await stored(invoice.id)).status).toBe('issued');
+  });
+
+  it('下書きは従来どおり削除できる', async () => {
+    const invoice = await createDraft();
+
+    const response = await call('DELETE', `/api/invoices/${invoice.id}`);
+
+    expect(response.status).toBe(204);
+    expect(await getInvoice(database, owner, invoice.id)).toBeNull();
+  });
+});
+
 describe('訂正は複製で行う', () => {
   it('発行済みを複製すると draft になり、その複製は編集できる', async () => {
     const invoice = await createDraft();

@@ -305,8 +305,16 @@ export function createApp(dataDir: string): AppContext {
   });
 
   app.delete('/api/invoices/:id', (req, res) => {
-    if (!deleteInvoice(db, int(req.params.id))) {
-      return res.status(404).json({ error: '請求書が見つかりません' });
+    try {
+      if (!deleteInvoice(db, int(req.params.id))) {
+        return res.status(404).json({ error: '請求書が見つかりません' });
+      }
+    } catch (error) {
+      // 発行済みは証憑なので削除しない（訂正は複製。issue #119）。
+      if (error instanceof InvoiceLockedError) {
+        return res.status(409).json({ error: error.message });
+      }
+      throw error;
     }
     res.status(204).end();
   });
