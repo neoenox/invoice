@@ -364,3 +364,36 @@ describe('ユーザー削除', () => {
     expect([...kv.store.keys()].sort()).toEqual(['image/3/logo.png', 'issued/3/2/hash-other.pdf']);
   });
 });
+
+describe('最後の管理者を消せない（#115）', () => {
+  it('DB レベルで最後の管理者の削除を拒否する（トリガ）', () => {
+    // 管理者は id=2 だけにする。
+    db.prepare("UPDATE users SET role = 'user' WHERE id = 1").run();
+    db.prepare("UPDATE users SET role = 'admin' WHERE id = 2").run();
+
+    // 管理者は1人だけなので、直接 DELETE しても ABORT する。
+    expect(() => db.prepare('DELETE FROM users WHERE id = 2').run()).toThrow(/last_admin/);
+    expect(db.prepare("SELECT COUNT(*) AS n FROM users WHERE role = 'admin'").get()).toEqual({ n: 1 });
+  });
+
+  it('管理者が2人なら1人は消せて、最後の1人は残る', () => {
+    db.prepare("UPDATE users SET role = 'admin' WHERE id IN (1, 2)").run();
+
+    db.prepare('DELETE FROM users WHERE id = 2').run();
+    expect(() => db.prepare('DELETE FROM users WHERE id = 1').run()).toThrow(/last_admin/);
+    expect(db.prepare("SELECT COUNT(*) AS n FROM users WHERE role = 'admin'").get()).toEqual({ n: 1 });
+  });
+
+  it('purgeUser は最後の管理者を消さず、対象のデータも巻き戻す', async () => {
+    // 管理者は id=2 だけ。id=1 と id=3 は一般ユーザー。
+    db.prepare("UPDATE users SET role = 'user' WHERE id = 1").run();
+    db.prepare("UPDATE users SET role = 'admin' WHERE id = 2").run();
+
+    const result = await purgeUser(d1(db), kv, 2, 'target@example.com', 1);
+
+    expect(result).toBeNull();
+    // ユーザーも、同じ batch で消すはずだった請求書も残る。
+    expect(db.prepare('SELECT COUNT(*) AS n FROM users WHERE id = 2').get()).toEqual({ n: 1 });
+    expect(db.prepare('SELECT COUNT(*) AS n FROM invoices WHERE owner_id = 2').get()).toEqual({ n: 1 });
+  });
+});

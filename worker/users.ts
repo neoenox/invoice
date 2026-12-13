@@ -244,19 +244,25 @@ export async function purgeUser(
     const audit = actor
       ? await userDeletionAuditStatement(db, actor, id, { email, ...counts }, operatorEmail)
       : null;
-    await db.batch([
-      db
-        .prepare('DELETE FROM invoice_lines WHERE invoice_id IN (SELECT id FROM invoices WHERE owner_id = ?)')
-        .bind(id),
-      db.prepare('DELETE FROM invoices WHERE owner_id = ?').bind(id),
-      db.prepare('DELETE FROM customers WHERE owner_id = ?').bind(id),
-      db.prepare('DELETE FROM items WHERE owner_id = ?').bind(id),
-      db.prepare('DELETE FROM user_settings WHERE user_id = ?').bind(id),
-      db.prepare('DELETE FROM users WHERE id = ?').bind(id),
-      db.prepare('DELETE FROM login_failures WHERE email = ?').bind(normalizeEmail(email)),
-      db.prepare('DELETE FROM audit_lease WHERE owner_id = ?').bind(id),
-      ...(audit ? [audit] : []),
-    ]);
+    try {
+      await db.batch([
+        db
+          .prepare('DELETE FROM invoice_lines WHERE invoice_id IN (SELECT id FROM invoices WHERE owner_id = ?)')
+          .bind(id),
+        db.prepare('DELETE FROM invoices WHERE owner_id = ?').bind(id),
+        db.prepare('DELETE FROM customers WHERE owner_id = ?').bind(id),
+        db.prepare('DELETE FROM items WHERE owner_id = ?').bind(id),
+        db.prepare('DELETE FROM user_settings WHERE user_id = ?').bind(id),
+        db.prepare('DELETE FROM users WHERE id = ?').bind(id),
+        db.prepare('DELETE FROM login_failures WHERE email = ?').bind(normalizeEmail(email)),
+        db.prepare('DELETE FROM audit_lease WHERE owner_id = ?').bind(id),
+        ...(audit ? [audit] : []),
+      ]);
+    } catch (error) {
+      // 最後の管理者は消せない（migrations/0020 のトリガ）。batch は巻き戻っている。
+      if (String(error).includes('last_admin')) return null;
+      throw error;
+    }
     const assetsFailed = await deleteUserAssets(kv, id);
     return { ...counts, assetsFailed };
   });
