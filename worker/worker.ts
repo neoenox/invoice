@@ -407,8 +407,15 @@ app.post('/api/users/:id/approve', async (c) => {
   const body = await readJson(c).catch(() => ({}) as Record<string, unknown>);
   const role: UserRole = body.role === 'admin' ? 'admin' : 'user';
   const targetId = int(c.req.param('id'));
+  const target = await userById(c.env.DB, targetId);
+  if (!target) return c.json({ error: 'ユーザーが見つかりません' }, 404);
+  // 承認の対象は「承認待ち」だけ。承認済みユーザーの role を書き換える経路にしない（issue #121）。
+  if (target.status !== 'pending') {
+    return c.json({ error: 'このユーザーは承認済みです' }, 409);
+  }
   if (!(await approveUser(c.env.DB, targetId, role))) {
-    return c.json({ error: 'ユーザーが見つかりません' }, 404);
+    // 直前に別の管理者が承認した（status 条件で 0 件）。監査も重ねて残さない。
+    return c.json({ error: 'このユーザーは承認済みです' }, 409);
   }
   // 誰を承認したかは管理者の操作として残す（issue #21）。
   await repo.recordAudit(
