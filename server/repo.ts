@@ -401,7 +401,24 @@ export function markIssuedLocal(db: DatabaseSync, id: number, snapshot: IssuedSn
   ).run(at, snapshot.actor ?? null, snapshot.hash, snapshot.key, at, id);
 }
 
-export function listInvoices(db: DatabaseSync, query: string, status: string): InvoiceSummary[] {
+/** 一覧の1ページ分（issue #112）。worker の `listInvoices` と同じ形。 */
+export interface InvoicePage {
+  rows: InvoiceSummary[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+/** 一覧の既定件数と上限（issue #112）。 */
+export const INVOICE_PAGE_SIZE = 50;
+const MAX_PAGE_SIZE = 200;
+
+export function listInvoices(
+  db: DatabaseSync,
+  query: string,
+  status: string,
+  options: { limit?: number; offset?: number } = {},
+): InvoicePage {
   const where: string[] = [];
   const params: string[] = [];
   if (query) {
@@ -414,10 +431,20 @@ export function listInvoices(db: DatabaseSync, query: string, status: string): I
     where.push('status = ?');
     params.push(status);
   }
-  const sql = `SELECT * FROM invoices ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY issue_date DESC, id DESC`;
+  const limit = Math.min(Math.max(Math.trunc(options.limit ?? INVOICE_PAGE_SIZE), 1), MAX_PAGE_SIZE);
+  const offset = Math.max(Math.trunc(options.offset ?? 0), 0);
+
+  // WHERE 句は固定のフラグメント（'status = ?' と LIKE 句）だけを連結し、値は params で bind する。
+  const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  const countSql = `SELECT COUNT(*) AS n FROM invoices ${whereSql}`;
+  // SAFETY: `SELECT COUNT(*)` の戻り値は n 列だけを持つ（行が無ければ undefined）。
+  const totalRow = db.prepare(countSql).get(...params) as unknown as { n: number } | undefined;
+  const total = totalRow?.n ?? 0;
+
+  const sql = `SELECT * FROM invoices ${whereSql} ORDER BY issue_date DESC, id DESC LIMIT ? OFFSET ?`;
   // SAFETY: invoices の `SELECT *` の列は InvoiceRow と一致する。
-  const rows = db.prepare(sql).all(...params) as unknown as InvoiceRow[];
-  if (rows.length === 0) return [];
+  const rows = db.prepare(sql).all(...params, limit, offset) as unknown as InvoiceRow[];
+  if (rows.length === 0) return { rows: [], total, limit, offset };
 
   const placeholders = rows.map(() => '?').join(',');
   // SAFETY: invoice_lines の `SELECT *` の列は LineRow と一致する。
@@ -432,7 +459,7 @@ export function listInvoices(db: DatabaseSync, query: string, status: string): I
     linesByInvoice.set(row.invoice_id, list);
   }
 
-  return rows.map((row) => {
+  const summaries = rows.map((row) => {
     const lines = linesByInvoice.get(row.id) ?? [];
     const totals = computeTotals(lines);
     let customerName = '';
@@ -451,6 +478,7 @@ export function listInvoices(db: DatabaseSync, query: string, status: string): I
       total: totals.total,
     };
   });
+  return { rows: summaries, total, limit, offset };
 }
 
 export interface ExportRow {

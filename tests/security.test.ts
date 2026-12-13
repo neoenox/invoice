@@ -198,7 +198,12 @@ describe('一覧検索', () => {
     });
 
     const search = async (q: string) =>
-      (await (await fetch(`${base}/api/invoices?q=${encodeURIComponent(q)}`)).json()) as unknown[];
+      (
+        (await (await fetch(`${base}/api/invoices?q=${encodeURIComponent(q)}`)).json()) as {
+          rows: unknown[];
+          total: number;
+        }
+      ).rows;
 
     // "%" はワイルドカードではなく文字として一致する。
     expect(await search('%')).toHaveLength(1);

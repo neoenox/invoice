@@ -165,7 +165,8 @@ describe('テナント分離', () => {
     const bobInvoice = await createInvoice(database, bob, '2026-12-08');
 
     const response = await request('/api/invoices', bobCookie);
-    const list = (await response.json()) as { id: number }[];
-    expect(list.map((row) => row.id)).toEqual([bobInvoice.id]);
+    const list = (await response.json()) as { rows: { id: number }[]; total: number };
+    expect(list.rows.map((row) => row.id)).toEqual([bobInvoice.id]);
+    expect(list.total).toBe(1);
   });
 });

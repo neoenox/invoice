@@ -3,7 +3,7 @@ import type {
   CustomerSnapshot,
   Invoice,
   InvoiceInput,
-  InvoiceSummary,
+  InvoicePage,
   Item,
   Settings,
 } from '../shared/types';
@@ -159,12 +159,14 @@ export const api = {
   updateItem: (id: number, body: Partial<Item>) =>
     request<Item>(`/api/items/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
 
-  listInvoices: (query: string, status: string) => {
+  listInvoices: (query: string, status: string, options: { limit?: number; offset?: number } = {}) => {
     const params = new URLSearchParams();
     if (query) params.set('q', query);
     if (status) params.set('status', status);
+    if (options.limit !== undefined) params.set('limit', String(options.limit));
+    if (options.offset) params.set('offset', String(options.offset));
     const suffix = params.toString();
-    return request<InvoiceSummary[]>(`/api/invoices${suffix ? `?${suffix}` : ''}`);
+    return request<InvoicePage>(`/api/invoices${suffix ? `?${suffix}` : ''}`);
   },
   createInvoice: () => request<Invoice>('/api/invoices', { method: 'POST' }),
   getInvoice: (id: number) => request<Invoice>(`/api/invoices/${id}`),

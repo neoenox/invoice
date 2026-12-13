@@ -35,6 +35,7 @@ import {
   duplicateInvoice,
   exportRows,
   getInvoice,
+  INVOICE_PAGE_SIZE,
   getSettings,
   InvoiceLockedError,
   listCustomers,
@@ -211,7 +212,13 @@ export function createApp(dataDir: string): AppContext {
   });
 
   app.get('/api/invoices', (req, res) => {
-    res.json(listInvoices(db, str(req.query.q, 100), str(req.query.status, 10)));
+    res.json(
+      listInvoices(db, str(req.query.q, 100), str(req.query.status, 10), {
+        // ページ送り（issue #112）。未指定なら既定の50件。
+        limit: int(req.query.limit, INVOICE_PAGE_SIZE),
+        offset: int(req.query.offset, 0),
+      }),
+    );
   });
 
   app.post('/api/invoices', (_req, res) => {

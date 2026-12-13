@@ -535,6 +535,67 @@ describe('請求書一覧（実ブラウザ）', () => {
     await page.close();
   }, 60_000);
 
+  it('件数が多いとページ送りが出て、次へで範囲が進む（#112）', async () => {
+    // 一覧が1ページ（50件）に収まらない程度に作る。
+    // 他のテストの行を押し出さないよう、専用の顧客名を付けて検索で絞り、
+    // 発行日も古くして（一覧は発行日の新しい順）1ページ目を占有しないようにする。
+    for (let index = 0; index < 55; index += 1) {
+      const created = await jsonRequest<{ id: number; number: string }>('/api/invoices', { method: 'POST' });
+      await jsonRequest(`/api/invoices/${created.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          number: created.number,
+          issue_date: '2020-01-01',
+          due_date: '2020-01-31',
+          status: 'draft',
+          customer: { name: 'ページ送り商事', department: '', honorific: '御中', postal_code: '', address: '', email: '' },
+          note: '',
+          lines: [{ item_id: null, name: '作業', quantity_milli: 1000, unit: '式', unit_price: 100, tax_rate: 10 }],
+        }),
+      });
+    }
+
+    const page = await open('#/invoices');
+    await page.waitForSelector('#invoice-search', { timeout: 15_000 });
+    await page.type('#invoice-search', 'ページ送り商事');
+    const pager = await page.waitForSelector('.pager', { timeout: 20_000 });
+    if (!pager) {
+      throw new Error('ページ送りが見つかりません');
+    }
+
+    const state = await page.evaluate(() => {
+      const buttons = Array.from(document.querySelectorAll('.pager button'));
+      return {
+        range: document.querySelector('.pager .muted')?.textContent?.trim() ?? '',
+        prevDisabled: (buttons[0] as HTMLButtonElement | undefined)?.disabled ?? null,
+        nextDisabled: (buttons[1] as HTMLButtonElement | undefined)?.disabled ?? null,
+      };
+    });
+    expect(state.range).toMatch(/全 \d+ 件中 1–50 件/);
+    expect(state.prevDisabled).toBe(true);
+    expect(state.nextDisabled).toBe(false);
+
+    await page.evaluate(() => {
+      const buttons = Array.from(document.querySelectorAll('.pager button'));
+      (buttons[1] as HTMLButtonElement | undefined)?.click();
+    });
+    await page.waitForFunction(
+      () => !(document.querySelector('.pager .muted')?.textContent ?? '').includes('1–50'),
+      { timeout: 10_000 },
+    );
+
+    const after = await page.evaluate(() => {
+      const buttons = Array.from(document.querySelectorAll('.pager button'));
+      return {
+        range: document.querySelector('.pager .muted')?.textContent?.trim() ?? '',
+        prevDisabled: (buttons[0] as HTMLButtonElement | undefined)?.disabled ?? null,
+      };
+    });
+    expect(after.range).toMatch(/全 \d+ 件中 51–/);
+    expect(after.prevDisabled).toBe(false);
+    await page.close();
+  }, 60_000);
+
   it('下書きは一覧から発行できず、編集画面へ移動する', async () => {
     const page = await open('#/invoices');
     await page.waitForSelector('table.table tbody tr', { timeout: 15_000 });
