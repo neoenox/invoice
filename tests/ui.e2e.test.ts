@@ -942,6 +942,42 @@ describe('未保存の保護（実ブラウザ）', () => {
     await page.close();
   }, 60_000);
 
+  it('設定も未保存なら離脱を確認する（#110）', async () => {
+    const page = await open('#/settings');
+    const input = await page.waitForSelector('.settings-form input.input', { timeout: 15_000 });
+    if (!input) {
+      throw new Error('設定の入力欄が見つかりません');
+    }
+
+    const warned = () =>
+      page.evaluate(() => {
+        const event = new Event('beforeunload', { cancelable: true });
+        window.dispatchEvent(event);
+        return event.defaultPrevented;
+      });
+
+    // 読み込んだ直後は未保存ではない。
+    expect(await warned()).toBe(false);
+
+    await input.click();
+    await page.keyboard.press('End');
+    await page.keyboard.type('x');
+    await page.waitForFunction(
+      () => (document.querySelector('.settings-savebar-state')?.textContent ?? '').includes('未保存'),
+      { timeout: 10_000 },
+    );
+    expect(await warned()).toBe(true);
+
+    // 保存すると警告は解除される。
+    await page.click('.page-head button.btn-primary');
+    await page.waitForFunction(
+      () => (document.querySelector('.ok')?.textContent ?? '').includes('設定を保存しました'),
+      { timeout: 15_000 },
+    );
+    expect(await warned()).toBe(false);
+    await page.close();
+  }, 60_000);
+
   it('顧客のキャンセルは未保存の変更を確認する', async () => {
     const page = await open('#/customers');
     await page.setViewport({ width: 1280, height: 900 });
