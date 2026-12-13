@@ -33,6 +33,8 @@ export async function acquirePdfSlot(
 ): Promise<PdfSlot> {
   // 落ちたリクエストのリースを回収してから判定する。
   await db.prepare('DELETE FROM pdf_leases WHERE expires_at <= ?').bind(now).run();
+  // 窓の外の記録は判定に使わないので消す（issue #123: 行が増え続けるのを防ぐ）。
+  await db.prepare('DELETE FROM pdf_render_log WHERE at <= ?').bind(now - PDF_RATE_WINDOW_MS).run();
 
   const windowStart = now - PDF_RATE_WINDOW_MS;
   const usage = await db
@@ -69,7 +71,7 @@ export async function acquirePdfSlot(
       .bind(slot, ownerId, now + PDF_LEASE_MS)
       .run();
     if (claim.meta.changes > 0) {
-      await db.prepare('INSERT INTO pdf_render_log (owner_id, at) VALUES (?, ?)').bind(ownerId, now).run();
+      // 記録は描画が成功してから（`recordPdfRender`）。失敗した描画で枠を消費しない（issue #123）。
       let released = false;
       return {
         ok: true,
@@ -97,6 +99,16 @@ export async function acquirePdfSlot(
     retryAt: next?.next ?? now + 5_000,
     message: 'PDF生成がいま混み合っています。少し待ってからお試しください。',
   };
+}
+
+/**
+ * 描画が成功した1回分を記録する（issue #123）。
+ *
+ * 枠の同時実行制御は `pdf_leases` が担うので、回数の記録は成功後にまとめてよい。
+ * 失敗（描画エラー・発行の競合）では呼ばない。
+ */
+export async function recordPdfRender(db: D1Database, ownerId: number, now: number = Date.now()): Promise<void> {
+  await db.prepare('INSERT INTO pdf_render_log (owner_id, at) VALUES (?, ?)').bind(ownerId, now).run();
 }
 
 /** 429 / 503 応答に付ける `Retry-After`（秒）。 */
