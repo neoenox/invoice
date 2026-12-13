@@ -688,6 +688,11 @@ app.get('/api/invoices', async (c) =>
       (await accountUserId(c))!,
       str(c.req.query('q'), 100),
       str(c.req.query('status'), 10),
+      {
+        // ページ送り（issue #112）。未指定なら既定の50件。
+        limit: int(c.req.query('limit'), repo.INVOICE_PAGE_SIZE),
+        offset: int(c.req.query('offset'), 0),
+      },
     ),
   ),
 );

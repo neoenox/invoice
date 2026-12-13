@@ -77,6 +77,15 @@ export interface Invoice extends InvoiceInput {
   issued_pdf_key?: string | null;
 }
 
+/** 一覧の1ページ分（issue #112）。 */
+export interface InvoicePage {
+  rows: InvoiceSummary[];
+  /** 絞り込み後の総件数。 */
+  total: number;
+  limit: number;
+  offset: number;
+}
+
 export interface InvoiceSummary {
   id: number;
   number: string;

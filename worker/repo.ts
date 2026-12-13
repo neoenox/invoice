@@ -1216,12 +1216,25 @@ function escapeLike(text: string): string {
  * 一覧を返す。明細は JOIN で1クエリにまとめる（D1 は1クエリのバインド上限が100件のため、
  * id を IN (...) に並べる方式は使わない）。
  */
+/** 一覧の1ページ分。`total` は絞り込み後の総件数（issue #112）。 */
+export interface InvoicePage {
+  rows: InvoiceSummary[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+/** 一覧の既定件数と上限（issue #112）。 */
+export const INVOICE_PAGE_SIZE = 50;
+const MAX_PAGE_SIZE = 200;
+
 export async function listInvoices(
   db: D1Database,
   owner: number,
   query: string,
   status: string,
-): Promise<InvoiceSummary[]> {
+  options: { limit?: number; offset?: number } = {},
+): Promise<InvoicePage> {
   const where: string[] = ['i.owner_id = ?'];
   const params: (string | number)[] = [owner];
   if (query) {
@@ -1234,15 +1247,33 @@ export async function listInvoices(
     params.push(status);
   }
 
+  const limit = Math.min(Math.max(Math.trunc(options.limit ?? INVOICE_PAGE_SIZE), 1), MAX_PAGE_SIZE);
+  const offset = Math.max(Math.trunc(options.offset ?? 0), 0);
+
+  // WHERE 句は固定のフラグメントだけを連結し、値は params で bind する。
+  const whereSql = where.join(' AND ');
+  const countSql = `SELECT COUNT(*) AS n FROM invoices i WHERE ${whereSql}`;
+  const totalRow = await db.prepare(countSql).bind(...params).first<{ n: number }>();
+  const total = totalRow?.n ?? 0;
+
+  // 請求書単位でページを切ってから明細を引く（明細で JOIN したまま LIMIT すると行数がずれる）。
+  const pageSql = `SELECT i.id FROM invoices i
+         WHERE ${whereSql}
+         ORDER BY i.issue_date DESC, i.id DESC
+         LIMIT ? OFFSET ?`;
+  const page = rows<{ id: number }>(await db.prepare(pageSql).bind(...params, limit, offset).all());
+  if (page.length === 0) return { rows: [], total, limit, offset };
+
+  const placeholders = page.map(() => '?').join(',');
   const sql = `SELECT i.id, i.number, i.issue_date, i.due_date, i.status, i.customer_json,
                       l.id AS line_id, l.item_id, l.name AS line_name, l.quantity_milli, l.unit,
                       l.unit_price, l.tax_rate, l.tax_category
                FROM invoices i
                LEFT JOIN invoice_lines l ON l.invoice_id = i.id
-               WHERE ${where.join(' AND ')}
+               WHERE i.id IN (${placeholders})
                ORDER BY i.issue_date DESC, i.id DESC, l.position, l.id`;
 
-  const joined = rows<SummaryRow>(await db.prepare(sql).bind(...params).all());
+  const joined = rows<SummaryRow>(await db.prepare(sql).bind(...page.map((row) => row.id)).all());
 
   const order: number[] = [];
   const headers = new Map<number, SummaryRow>();
@@ -1267,7 +1298,7 @@ export async function listInvoices(
     }
   }
 
-  return order.map((id) => {
+  const summaries = order.map((id) => {
     const row = headers.get(id)!;
     const lines = linesByInvoice.get(id) ?? [];
     let customerName = '';
@@ -1286,6 +1317,7 @@ export async function listInvoices(
       total: computeTotals(lines).total,
     };
   });
+  return { rows: summaries, total, limit, offset };
 }
 
 export interface ExportRow {

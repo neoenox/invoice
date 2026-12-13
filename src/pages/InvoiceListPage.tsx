@@ -4,8 +4,13 @@ import type { InvoiceSummary } from '../../shared/types';
 import { api } from '../api';
 import { downloadBlob } from '../download';
 
+/** 1ページの件数（issue #112）。サーバーの既定と同じ。 */
+const PAGE_SIZE = 50;
+
 export function InvoiceListPage({ go }: { go: (hash: string) => void }) {
   const [rows, setRows] = useState<InvoiceSummary[]>([]);
+  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(0);
   const [query, setQuery] = useState('');
   const [status, setStatus] = useState('');
   const [error, setError] = useState('');
@@ -13,14 +18,20 @@ export function InvoiceListPage({ go }: { go: (hash: string) => void }) {
   const [loading, setLoading] = useState(true);
   const [exporting, setExporting] = useState(false);
 
+  // 検索条件が変わったら1ページ目に戻す。
+  useEffect(() => {
+    setPage(0);
+  }, [query, status]);
+
   useEffect(() => {
     let cancelled = false;
     const timer = setTimeout(() => {
       api
-        .listInvoices(query.trim(), status)
+        .listInvoices(query.trim(), status, { limit: PAGE_SIZE, offset: page * PAGE_SIZE })
         .then((data) => {
           if (!cancelled) {
-            setRows(data);
+            setRows(data.rows);
+            setTotal(data.total);
             setError('');
           }
         })
@@ -31,7 +42,7 @@ export function InvoiceListPage({ go }: { go: (hash: string) => void }) {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [query, status]);
+  }, [query, status, page]);
 
   const duplicate = async (id: number) => {
     try {
@@ -254,6 +265,30 @@ export function InvoiceListPage({ go }: { go: (hash: string) => void }) {
           ))}
         </tbody>
       </table>
+      {/* ページ送り（issue #112）。1ページに収まるときは出さない。 */}
+      {total > PAGE_SIZE && (
+        <div className="pager">
+          <span className="muted">
+            全 {total} 件中 {page * PAGE_SIZE + 1}–{Math.min(total, (page + 1) * PAGE_SIZE)} 件
+          </span>
+          <button
+            type="button"
+            className="btn btn-small"
+            disabled={page === 0}
+            onClick={() => setPage((current) => Math.max(0, current - 1))}
+          >
+            前へ
+          </button>
+          <button
+            type="button"
+            className="btn btn-small"
+            disabled={(page + 1) * PAGE_SIZE >= total}
+            onClick={() => setPage((current) => current + 1)}
+          >
+            次へ
+          </button>
+        </div>
+      )}
       </div>
       )}
     </div>

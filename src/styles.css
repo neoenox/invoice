@@ -1733,3 +1733,12 @@ button.back {
   color: var(--danger);
   font-weight: 600;
 }
+
+/* 一覧のページ送り（issue #112）。 */
+.pager {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+  padding: 10px 4px 0;
+}
