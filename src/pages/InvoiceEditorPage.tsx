@@ -520,9 +520,9 @@ export function InvoiceEditorPage({ id }: { id: number }) {
         <div className="issuer-summary">
           <span className="issuer-label">発行元</span>
           <span className="issuer-name">{settings.company_name || '未設定'}</span>
-          <span className="issuer-reg">
-            {settings.registration_no ? `登録番号 ${settings.registration_no}` : '登録番号 未登録'}
-          </span>
+          {settings.registration_no && (
+            <span className="issuer-reg">登録番号 {settings.registration_no}</span>
+          )}
           <a className="link" href="#/settings">
             設定を開く
           </a>
