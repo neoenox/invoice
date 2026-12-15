@@ -103,8 +103,9 @@ jobs:
 
   deploy:
     name: デプロイ
-    # PR ではデプロイしない（main への push と手動実行のみ）
-    if: github.event_name != 'pull_request'
+    # PR ではデプロイしない。手動実行（workflow_dispatch）も main からだけ。
+    # workflow_dispatch の参照ブランチはイベント側で制限できないため、ここで止める。
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     needs: [check, pdf, ui]
     runs-on: ubuntu-latest
     environment: production
