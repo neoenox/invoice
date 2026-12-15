@@ -16,7 +16,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildManifest, diffKeys, formatStamp, isInside, isStale, kvKeyToPath, newestStamp, referencedKeys, selectExpired } from './backup-lib.mjs';
+import { buildManifest, diffKeys, formatStamp, isInside, isStale, kvKeyToPath, newestStamp, REFERENCED_KEYS_SQL, referencedKeys, selectExpired } from './backup-lib.mjs';
 
 const ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const WRANGLER = path.join(ROOT, 'node_modules', 'wrangler', 'bin', 'wrangler.js');
@@ -134,12 +134,7 @@ function listKvKeys() {
   }
 }
 
-/** DB が参照する KV のキー（発行済み PDF・ロゴ・印影）。ダンプの SQL 解析はしない。 */
-const REFERENCED_KEYS_SQL = [
-  "SELECT issued_pdf_key AS key FROM invoices WHERE issued_pdf_key IS NOT NULL AND issued_pdf_key <> ''",
-  "UNION SELECT 'image/' || user_id || '/' || logo_file FROM user_settings WHERE logo_file IS NOT NULL AND logo_file <> ''",
-  "UNION SELECT 'image/' || user_id || '/' || hanko_file FROM user_settings WHERE hanko_file IS NOT NULL AND hanko_file <> ''",
-].join(' ');
+// 参照キーの SQL は backup-lib.mjs にある（orphan-cleanup.mjs と共有, issue #155）。
 
 function referenceKeysArgs() {
   return ['d1', 'execute', db, mode, '--json', '--command', REFERENCED_KEYS_SQL];
