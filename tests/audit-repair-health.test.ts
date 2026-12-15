@@ -173,6 +173,11 @@ describe('残った PDF の検出（ローカル版）', () => {
       expect(deleteOrphanPdf(root, testDb as never, 'issued/1/keep.pdf')).toBe(false);
       expect(fs.existsSync(kept)).toBe(true);
       expect(deleteOrphanPdf(root, testDb as never, '../outside.pdf')).toBe(false);
+      // PDF でないキーは、監査画面で見た「残ったPDF」とは言えないため消さない。
+      const note = path.join(root, 'issued', '1', 'note.txt');
+      fs.writeFileSync(note, 'note');
+      expect(deleteOrphanPdf(root, testDb as never, 'issued/1/note.txt')).toBe(false);
+      expect(fs.existsSync(note)).toBe(true);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }

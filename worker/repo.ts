@@ -209,7 +209,7 @@ export async function createCustomer(
       ),
     ]);
     const id = Number(results[0]?.meta.last_row_id);
-    await stampLatestAuditRowWithId(db, owner, id, id, 'create');
+    await stampLatestAuditRowWithId(db, owner, id, id, 'create', Number(results[1]?.meta.last_row_id) || undefined);
     return (await db.prepare('SELECT * FROM customers WHERE id = ? AND owner_id = ?').bind(id, owner).first<Customer>())!;
   });
 }
@@ -317,7 +317,7 @@ export async function createItem(
       ),
     ]);
     const id = Number(results[0]?.meta.last_row_id);
-    await stampLatestAuditRowWithId(db, owner, id, id, 'create');
+    await stampLatestAuditRowWithId(db, owner, id, id, 'create', Number(results[1]?.meta.last_row_id) || undefined);
     return (await db.prepare('SELECT * FROM items WHERE id = ? AND owner_id = ?').bind(id, owner).first<Item>())!;
   });
 }
@@ -675,9 +675,10 @@ async function stampLatestAuditRowWithId(
   entityId: number | null,
   invoiceId: number | null,
   action: string,
+  auditRowId?: number,
 ): Promise<void> {
   try {
-    await stampLatestAuditRowWithIdUnsafe(db, owner, entityId, invoiceId, action);
+    await stampLatestAuditRowWithIdUnsafe(db, owner, entityId, invoiceId, action, auditRowId);
   } catch (error) {
     console.error(`監査行をID込み形式に直せませんでした（owner=${owner} entity_id=${entityId} action=${action}）。状態欄で検出して修復できます。`, error);
   }
@@ -689,13 +690,16 @@ async function stampLatestAuditRowWithIdUnsafe(
   entityId: number | null,
   invoiceId: number | null,
   action: string,
+  auditRowId?: number,
 ): Promise<void> {
   const row = await db
     .prepare(
       'SELECT id, entity, entity_id, invoice_id, action, before_json, after_json, at, actor, prev_hash, hash, hash_input FROM audit_log'
-      + ' WHERE owner_id = ? AND entity_id = ? AND invoice_id = ? AND action = ? AND hash_input IS NOT NULL ORDER BY id DESC LIMIT 1',
+      + (auditRowId != null
+        ? ' WHERE id = ? AND owner_id = ? AND entity_id = ? AND invoice_id = ? AND action = ? AND hash_input IS NOT NULL'
+        : ' WHERE owner_id = ? AND entity_id = ? AND invoice_id = ? AND action = ? AND hash_input IS NOT NULL ORDER BY id DESC LIMIT 1'),
     )
-    .bind(owner, entityId, invoiceId, action)
+    .bind(...(auditRowId != null ? [auditRowId, owner, entityId, invoiceId, action] : [owner, entityId, invoiceId, action]))
     .first<{
       id: number; entity: string; entity_id: number | null; invoice_id: number | null;
       action: string; before_json: string | null; after_json: string | null;
@@ -1056,7 +1060,7 @@ export async function createInvoice(
           ),
         ]);
         const id = Number(results[0]?.meta.last_row_id);
-        await stampLatestAuditRowWithId(db, owner, id, id, 'create');
+        await stampLatestAuditRowWithId(db, owner, id, id, 'create', Number(results[1]?.meta.last_row_id) || undefined);
         return (await getInvoice(db, owner, id))!;
       } catch (error) {
         // 採番の衝突だけやり直す。他の失敗は batch ごと巻き戻るので、請求書も監査も残らない。
@@ -1248,7 +1252,7 @@ export async function duplicateInvoice(
           ),
         ]);
         const newId = Number(results[0]?.meta.last_row_id);
-        await stampLatestAuditRowWithId(db, owner, newId, newId, 'duplicate');
+        await stampLatestAuditRowWithId(db, owner, newId, newId, 'duplicate', Number(results.at(-1)?.meta.last_row_id) || undefined);
         return (await getInvoice(db, owner, newId))!;
       } catch (error) {
         if (!isUniqueViolation(error)) throw error;
@@ -1314,19 +1318,6 @@ export async function setInvoiceStatus(
   });
 }
 
-/**
- * この所有者の発行済み PDF のキーをすべて集める（孤児検出用）。
- *
- * 呼び出し側は KV のキーの一覧と突き合わせて、DBに無いキーを「残ったファイル」として報告する。
- */
-export async function issuedPdfKeys(db: D1Database, owner: number): Promise<Set<string>> {
-  const rows = await db
-    .prepare("SELECT issued_pdf_key FROM invoices WHERE owner_id = ? AND issued_pdf_key IS NOT NULL AND issued_pdf_key != ''")
-    .bind(owner)
-    .all<{ issued_pdf_key: string }>();
-  return new Set((rows.results ?? []).map((row) => row.issued_pdf_key));
-}
-
 /** 残った発行済み PDF を検出し、必要なら削除する結果。 */
 export interface OrphanPdfSweepResult {
   /** 検出時に残っていたキーの一覧。 */
@@ -1359,7 +1350,11 @@ export async function listOrphanPdfs(
   } catch (error) {
     return { orphans: [], error: error instanceof Error ? error.message : String(error) };
   }
-  const known = await issuedPdfKeys(db, owner);
+  const rows = await db
+    .prepare("SELECT issued_pdf_key FROM invoices WHERE owner_id = ? AND issued_pdf_key IS NOT NULL AND issued_pdf_key != ''")
+    .bind(owner)
+    .all<{ issued_pdf_key: string }>();
+  const known = new Set((rows.results ?? []).map((row) => row.issued_pdf_key));
   return { orphans: names.filter((name) => !known.has(name)) };
 }
 

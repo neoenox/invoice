@@ -253,6 +253,31 @@ a {
   margin-top: 8px;
 }
 
+/* 監査の状態欄。壊れた行・旧形式・残ったPDF・問題なしで同じ箱に並べる。 */
+.health-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+}
+
+.health-box .hint,
+.health-box .error,
+.health-box .ok {
+  margin: 0;
+}
+
+.health-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
 .error-banner {
   display: flex;
   align-items: center;

@@ -174,6 +174,16 @@ describe('createInvoice の原子性', () => {
     expect(count('audit_lease')).toBe(0);
   });
 
+  it('スタンプ: 作成監査行は ID 込み入力で確定し、ID 改ざんを検出できる（VULN-02）', async () => {
+    const invoice = await createInvoice(database, owner, '2026-12-08');
+    const row = db.prepare("SELECT id, hash_input FROM audit_log WHERE action = 'create'").get() as unknown as { id: number; hash_input: string };
+    // 実際の entity_id / invoice_id がハッシュ入力に入っている（旧形式ではない）。
+    expect(row.hash_input).toContain(`\u001finvoice\u001f${invoice.id}\u001f${invoice.id}\u001f`);
+    // ID を書き換えると壊れた行として出る。
+    db.prepare('UPDATE audit_log SET entity_id = 999999 WHERE id = ?').run(row.id);
+    expect(await verifyAuditChain(database, owner)).toBe(row.id);
+  });
+
   it('監査 INSERT が失敗しても、先に作った請求書の鎖は壊さない', async () => {
     const first = await createInvoice(database, owner, '2026-12-08');
     failOn = 'INSERT INTO audit_log';

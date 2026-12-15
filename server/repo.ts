@@ -527,7 +527,7 @@ export function normalizePdfKey(key: string): string | null {
 
 export function deleteOrphanPdf(dataDir: string, db: DatabaseSync, key: string): boolean {
   const normalizedKey = normalizePdfKey(key);
-  if (!normalizedKey || !normalizedKey.startsWith('issued/')) return false;
+  if (!normalizedKey || !normalizedKey.startsWith('issued/') || !normalizedKey.endsWith('.pdf')) return false;
   // DB側の登録キーも正規化してから比べる（登録側に表記揺れがあっても同値として扱う）。
   const known = new Set([...issuedPdfKeysLocal(db)].map(normalizePdfKey).filter((k): k is string => k != null));
   if (known.has(normalizedKey)) return false;

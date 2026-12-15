@@ -893,7 +893,9 @@ app.put('/api/invoices/:id', async (c) => {
   const input = normalizeInvoice(raw);
   if (!input.number) throw new HttpError(400, '請求書番号を入力してください');
   // revision 未指定（旧クライアント）は楽観ロックなしで従来どおり保存する。
-  const expectedRevision = raw.revision == null ? null : int(raw.revision, 0);
+  // 値が入っているのに整数として読めないときは -1（絶対に当たらない版）として競合させる。
+  // 0 を使うと、revision は 1 から始まるため同じ結果だが、正の値だけが版として有効なため明示する。
+  const expectedRevision = raw.revision == null ? null : int(raw.revision, -1);
   try {
     return c.json(await repo.saveInvoice(c.env.DB, owner, id, input, await actorEmail(c), expectedRevision));
   } catch (error) {
@@ -1001,8 +1003,10 @@ app.post('/api/invoices/:id/pdf', async (c) => {
         expectedIssuedHash: invoice.status === 'issued' ? (invoice.issued_hash ?? null) : undefined,
       });
     } catch (error) {
-      // 発行できなかった PDF は残さない（KV の孤児を回収する）。
-      await c.env.ASSETS_KV.delete(key);
+      // 発行できなかった PDF は残さない。消せなければログを残す（状態欄で検出できる）。
+      await c.env.ASSETS_KV.delete(key).catch((cleanupError) => {
+        console.error(`発行できなかった PDF を削除できませんでした: ${key}`, cleanupError);
+      });
       if (error instanceof repo.InvoiceConflictError) {
         return c.json({ error: '請求書が更新されました。再読み込みしてから発行してください。' }, 409);
       }

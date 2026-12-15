@@ -109,7 +109,7 @@ export function AuditSection() {
     } finally {
       setBusy(false);
     }
-  }, [loadHealth]);
+  }, [health, loadHealth]);
 
   const csvHref = `/api/audit/export${query ? `?q=${encodeURIComponent(query)}` : ''}`;
 
@@ -141,14 +141,14 @@ export function AuditSection() {
       </form>
 
       {health ? (
-      <div>
+      <div className="health-box">
           {health.audit.supported ? (
             health.audit.brokenId != null ? (
               <p className="error">監査ログに壊れた行があります（行 {health.audit.brokenId}）。直す前に管理者に確認してください。</p>
             ) : (health.audit.legacyIds ?? []).length ? (
-              <p className="hint">
+              <p className="hint health-line">
                 旧形式の監査行が {(health.audit.legacyIds ?? []).length} 件あります。この行は対象IDの書き換えを検出できません。
-                <button type="button" className="btn" onClick={() => void repair()} disabled={busy}>
+                <button type="button" className="btn btn-small" onClick={() => void repair()} disabled={busy}>
                   旧形式を直す
                 </button>
               </p>
@@ -161,9 +161,9 @@ export function AuditSection() {
           {health.orphanPdfError ? (
             <p className="hint">残ったPDFを確認できませんでした: {health.orphanPdfError}</p>
           ) : health.orphanPdfs.length ? (
-            <p className="hint">
+            <p className="hint health-line">
               使われていない発行済みPDFが {health.orphanPdfs.length} 件残っています。
-              <button type="button" className="btn" onClick={() => void cleanupPdfs()} disabled={busy}>
+              <button type="button" className="btn btn-small" onClick={() => void cleanupPdfs()} disabled={busy}>
                 残ったファイルを削除
               </button>
             </p>
