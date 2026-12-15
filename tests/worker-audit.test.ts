@@ -214,6 +214,8 @@ describe('ハッシュ鎖', () => {
     const result = await verifyAuditChainDetailed(database, adminId);
     expect(result.brokenId).toBeNull();
     expect(result.legacyIds).toContain(row.id);
+    expect(result.unstampedIds).toContain(row.id);
+    expect(result.repairPreview.legacyCount).toBeGreaterThanOrEqual(1);
     expect(invoice.id).toBeGreaterThan(0);
   });
 });

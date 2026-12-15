@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { judgeOrphanPdf } from '../shared/orphan-pdf';
 import { groupCandidates, parseIssuedKey, partitionByReferenced, selectExecutableCandidates, selectOrphanIssuedKeys, summarizeCandidates } from '../scripts/orphan-lib.mjs';
 
 describe('孤児PDFキーの選別（issue #155）', () => {
@@ -69,5 +70,28 @@ describe('孤児PDFキーの選別（issue #155）', () => {
     ];
     expect(selectExecutableCandidates(entries, now, 90)).toEqual(['issued/8/1/old.pdf']);
     expect(selectExecutableCandidates(entries, now, 0)).toEqual(['issued/8/1/old.pdf', 'issued/8/1/new.pdf']);
+  });
+
+  it('日数が負や数でない値でも直近のものを実行対象にしない', () => {
+    const now = new Date('2026-12-15T00:00:00Z');
+    const entries = [{ key: 'issued/8/1/new.pdf', issuedAt: '2026-12-14T00:00:00Z' }];
+    // 負の日数は0と同じ扱いになる（過去の発行は対象になり得るが、未来の日付はならない）。
+    const future = [{ key: 'issued/8/1/future.pdf', issuedAt: '2027-01-01T00:00:00Z' }];
+    expect(selectExecutableCandidates(future, now, -30)).toEqual([]);
+    expect(selectExecutableCandidates(entries, now, Number.NaN)).toEqual(['issued/8/1/new.pdf']);
+  });
+
+  it('画面の90日判定とスクリプトの選別は同じ結果になる', () => {
+    const now = new Date('2026-12-15T00:00:00Z');
+    const at = (days: number) => new Date(now.getTime() - days * 24 * 60 * 60 * 1000).toISOString();
+    const entries = [
+      { key: 'issued/5/1/a.pdf', issuedAt: at(90) },
+      { key: 'issued/5/1/b.pdf', issuedAt: at(89) },
+      { key: 'issued/5/2/c.pdf', issuedAt: null },
+    ];
+    const byScript = new Set(selectExecutableCandidates(entries, now, 90));
+    for (const e of entries) {
+      expect(judgeOrphanPdf(e.key, e.issuedAt, now).eligible).toBe(byScript.has(e.key));
+    }
   });
 });

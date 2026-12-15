@@ -484,17 +484,26 @@ app.get('/api/audit', async (c) => {
 app.get('/api/audit/export', async (c) => {
   const admin = await requireAdmin(c);
   if (!admin) return c.json({ error: '管理者のみ操作できます' }, 403);
-  const rows = await repo.listAudit(c.env.DB, admin.id, {
-    limit: 500,
-    entity: str(c.req.query('entity'), 20),
-    query: str(c.req.query('q'), 100),
-  });
+  // 修復前書き出し（?range=repair）は、修復で書き直す行をすべて含める。
+  // 最新500行だけでは古い行が抜けるため、範囲を LIMIT なしで取る。
+  // 画面の検索欄の書き出しは従来どおり検索つき・最新500行。
+  const forRepair = c.req.query('range') === 'repair';
+  const rows = forRepair
+    ? await repo.listRepairAuditExport(c.env.DB, admin.id, (await repo.verifyAuditChainDetailed(c.env.DB, admin.id)).repairPreview)
+    : await repo.listAudit(c.env.DB, admin.id, {
+        limit: 500,
+        entity: str(c.req.query('entity'), 20),
+        query: str(c.req.query('q'), 100),
+      });
 
-  const header = ['日時', '操作者', '対象', '対象ID', '請求書ID', '操作', '変更前', '変更後', 'ハッシュ'];
+  const header = ['行番号', '日時', '操作者', '対象', '対象ID', '請求書ID', '操作', '変更前', '変更後', 'ハッシュ'];
   const lines = [header.map(csvCell).join(',')];
-  for (const row of [...rows].reverse()) {
+  // ?range=repair は最初から昇順（古い順）で返る。その後は従来どおり新しい順で返るため反転する。
+  const ordered = forRepair ? rows : [...rows].reverse();
+  for (const row of ordered) {
     lines.push(
       [
+        row.id,
         row.at,
         row.actor ?? '',
         row.entity,
@@ -523,8 +532,11 @@ app.get('/api/audit/export', async (c) => {
  * 監査ログの状態と、残った発行済み PDF の一覧（管理者のみ）。
  *
  * - 監査: 壊れた行があれば `brokenId`、旧形式の行があれば `legacyIds` を返す。
+ *   スタンプし損ねた行（再試行でも失敗した行）は `unstampedIds` に行番号で返す。
+ *   修復の前に直す行数と影響範囲を `repairPreview` で返す（壊れた行があれば直さない）。
  *   旧形式は壊れではないが、IDの書き換えを検出できない弱さがあるため名前を出して知らせる。
- * - PDF: DBに無い KV キーを `orphanPdfs` として返す。列挙できなければ `orphanPdfError` を返す。
+ * - PDF: DBに無い KV キーを `orphanPdfs` として返す。`orphanPdfEntries` に90日ルールの判定と理由を付ける。
+ *   列挙できなければ `orphanPdfError` を返す。
  */
 app.get('/api/system/health', async (c) => {
   const admin = await requireAdmin(c);
@@ -536,8 +548,11 @@ app.get('/api/system/health', async (c) => {
       supported: true,
       brokenId: audit.brokenId,
       legacyIds: audit.legacyIds,
+      unstampedIds: audit.unstampedIds,
+      repairPreview: audit.repairPreview,
     },
     orphanPdfs: sweep.orphans,
+    orphanPdfEntries: sweep.entries,
     ...(sweep.error ? { orphanPdfError: sweep.error } : {}),
   });
 });
@@ -561,7 +576,7 @@ app.post('/api/audit/repair', async (c) => {
 /**
  * 残った発行済み PDF を削除する（管理者のみ）。
  *
- * 画面が状態欄で見たキーだけを渡す。渡されたキーのうち、DBに無いものだけを消す。
+ * 画面が状態欄で見たキーだけを渡す。渡されたキーのうち、DBに無く最終発行から90日以上経ったものだけを消す。
  * キーを渡さない呼び出しは受け付けない（画面のボタンは必ずキーと一緒に呼ぶ）。
  */
 app.post('/api/orphan-pdfs/cleanup', async (c) => {

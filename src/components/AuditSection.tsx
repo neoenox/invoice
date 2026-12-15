@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { api, type AuditEntry, type SystemHealth } from '../api';
+import { api, type AuditEntry, type OrphanPdfEntry, type SystemHealth } from '../api';
 
 const ENTITY_LABELS: Record<string, string> = {
   invoice: '請求書',
@@ -95,13 +95,47 @@ export function AuditSection() {
     }
   }, [loadHealth]);
 
+  // 状態欄で見た残った PDF のうち、最終発行から90日以上経ったものだけを削除対象にする。
+  // 判定が無い古い応答では、どれも削除できないものとして扱う（理由は画面に出す）。
+  const orphanEntries: OrphanPdfEntry[] =
+    health?.orphanPdfEntries ??
+    (health?.orphanPdfs ?? []).map((key) => ({
+      key,
+      issuedAt: null,
+      eligible: false,
+      reason: '最終発行の日付が分からないため削除できません。',
+    }));
+  const eligibleOrphans = orphanEntries.filter((entry) => entry.eligible);
+  const eligibleOrphanKeys = eligibleOrphans.map((entry) => entry.key);
+  const blockedOrphans = orphanEntries.filter((entry) => !entry.eligible);
+
+  // 修復前の書き出しと修復ボタン（旧形式あり・スタンプ失敗ありで共通）。壊れた行があるときは出さない。
+  // 修復前の書き出しは検索なしで、修復で書き直す行をすべて含める（最新500行の制限を受けない）。
+  const repairPreview = health?.audit.supported ? health.audit.repairPreview : undefined;
+  const canRepair = !!repairPreview && repairPreview.affectedCount > 0;
+  const repairControls = (
+    <>
+      <a className="btn btn-small" href="/api/audit/export?range=repair" download>
+        監査一覧を書き出す
+      </a>
+      {canRepair ? (
+        <button type="button" className="btn btn-small" onClick={() => void repair()} disabled={busy}>
+          旧形式を直す
+        </button>
+      ) : null}
+    </>
+  );
+  const repairRangeText = canRepair && repairPreview
+    ? `旧形式 ${repairPreview.legacyCount} 行を直します。影響範囲は行 ${repairPreview.fromId}〜${repairPreview.toId} の ${repairPreview.affectedCount} 行です（後続の prev_hash/hash も組み直します）。`
+    : null;
+
   const cleanupPdfs = useCallback(async () => {
     setBusy(true);
     setMessage('');
     setHealthError('');
     try {
-      // 状態欄で見たキーだけを渡す。渡さない呼び出しはサーバー側で受け付けない。
-      const result = await api.cleanupOrphanPdfs(health?.orphanPdfs ?? []);
+      // 状態欄で見たキーのうち、削除できるものだけを渡す。渡さない呼び出しはサーバー側で受け付けない。
+      const result = await api.cleanupOrphanPdfs(eligibleOrphanKeys);
       setMessage(result.deleted.length ? `${result.deleted.length}件を削除しました。` : '削除するファイルはありませんでした。');
       await loadHealth();
     } catch (cause) {
@@ -109,7 +143,7 @@ export function AuditSection() {
     } finally {
       setBusy(false);
     }
-  }, [health, loadHealth]);
+  }, [eligibleOrphanKeys, loadHealth]);
 
   const csvHref = `/api/audit/export${query ? `?q=${encodeURIComponent(query)}` : ''}`;
 
@@ -145,13 +179,23 @@ export function AuditSection() {
           {health.audit.supported ? (
             health.audit.brokenId != null ? (
               <p className="error">監査ログに壊れた行があります（行 {health.audit.brokenId}）。直す前に管理者に確認してください。</p>
+            ) : (health.audit.unstampedIds ?? []).length ? (
+              <>
+                <p className="hint health-line">
+                  スタンプに失敗した監査行が {(health.audit.unstampedIds ?? []).length} 件あります（行{' '}
+                  {(health.audit.unstampedIds ?? []).join('、')}）。再試行でも直せませんでした。この行は対象IDの書き換えを検出できません。
+                  {repairControls}
+                </p>
+                {repairRangeText ? <p className="hint">{repairRangeText}</p> : null}
+              </>
             ) : (health.audit.legacyIds ?? []).length ? (
-              <p className="hint health-line">
-                旧形式の監査行が {(health.audit.legacyIds ?? []).length} 件あります。この行は対象IDの書き換えを検出できません。
-                <button type="button" className="btn btn-small" onClick={() => void repair()} disabled={busy}>
-                  旧形式を直す
-                </button>
-              </p>
+              <>
+                <p className="hint health-line">
+                  旧形式の監査行が {(health.audit.legacyIds ?? []).length} 件あります。この行は対象IDの書き換えを検出できません。
+                  {repairControls}
+                </p>
+                {repairRangeText ? <p className="hint">{repairRangeText}</p> : null}
+              </>
             ) : (
               <p className="hint">監査ログの状態: 問題ありません。</p>
             )
@@ -160,13 +204,22 @@ export function AuditSection() {
           )}
           {health.orphanPdfError ? (
             <p className="hint">残ったPDFを確認できませんでした: {health.orphanPdfError}</p>
-          ) : health.orphanPdfs.length ? (
-            <p className="hint health-line">
-              使われていない発行済みPDFが {health.orphanPdfs.length} 件残っています。
-              <button type="button" className="btn btn-small" onClick={() => void cleanupPdfs()} disabled={busy}>
-                残ったファイルを削除
-              </button>
-            </p>
+          ) : orphanEntries.length ? (
+            <>
+              <p className="hint health-line">
+                使われていない発行済みPDFが {orphanEntries.length} 件残っています。
+                {eligibleOrphanKeys.length ? (
+                  <button type="button" className="btn btn-small" onClick={() => void cleanupPdfs()} disabled={busy}>
+                    残ったファイルを削除
+                  </button>
+                ) : null}
+              </p>
+              {blockedOrphans.map((entry) => (
+                <p key={entry.key} className="hint">
+                  {entry.reason}
+                </p>
+              ))}
+            </>
           ) : null}
           {healthError ? <p className="error">{healthError}</p> : null}
           {message ? <p className="ok">{message}</p> : null}

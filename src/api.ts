@@ -1,12 +1,18 @@
 import type {
+  AuditHealth,
+  AuditRepairPreview,
   Customer,
   CustomerSnapshot,
   Invoice,
   InvoiceInput,
   InvoicePage,
   Item,
+  OrphanPdfEntry,
   Settings,
+  SystemHealth,
 } from '../shared/types';
+
+export type { AuditRepairPreview, OrphanPdfEntry, SystemHealth } from '../shared/types';
 
 /**
  * ダウンロード系の応答を確かめる。
@@ -82,21 +88,6 @@ interface UserList {
   users: AppUser[];
 }
 
-/** 監査ログの状態（管理者のみ）。壊れた行と旧形式の行を分けて知らせる。 */
-export interface AuditHealth {
-  supported: boolean;
-  brokenId?: number | null;
-  legacyIds?: number[];
-  detail?: string;
-}
-
-/** システムの状態（監査と残った PDF）。ローカル版では監査は未対応。 */
-export interface SystemHealth {
-  audit: AuditHealth;
-  orphanPdfs: string[];
-  orphanPdfError?: string;
-}
-
 /** 監査ログの1行（管理者のみ取得できる）。 */
 export interface AuditEntry {
   id: number;
@@ -150,12 +141,12 @@ export const api = {
 
   getSystemHealth: () => request<SystemHealth>('/api/system/health'),
   repairAudit: () =>
-    request<{ repaired: number; brokenId: number | null; audit: { brokenId: number | null; legacyIds: number[] } }>(
+    request<{ repaired: number; brokenId: number | null; audit: { brokenId: number | null; legacyIds: number[]; unstampedIds?: number[]; repairPreview?: AuditRepairPreview } }>(
       '/api/audit/repair',
       { method: 'POST' },
     ),
   cleanupOrphanPdfs: (keys: string[]) =>
-    request<{ orphans: string[]; deleted: string[] }>('/api/orphan-pdfs/cleanup', {
+    request<{ orphans: string[]; entries?: OrphanPdfEntry[]; deleted: string[] }>('/api/orphan-pdfs/cleanup', {
       method: 'POST',
       body: JSON.stringify({ keys }),
     }),

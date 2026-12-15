@@ -1,6 +1,8 @@
 import type { D1Database, D1PreparedStatement } from '@cloudflare/workers-types';
 import { computeTotals, monthEnd, nextInvoiceNumber, todayISO } from '../shared/calc';
+import { entriesForOrphans, invoiceIdFromIssuedPdfKey } from '../shared/orphan-pdf';
 import type {
+  AuditRepairPreview,
   Customer,
   CustomerSnapshot,
   Invoice,
@@ -8,6 +10,7 @@ import type {
   InvoiceLine,
   InvoiceSummary,
   Item,
+  OrphanPdfEntry,
   Settings,
 } from '../shared/types';
 
@@ -666,9 +669,16 @@ async function auditStatement(
  * 別リクエストの行を誤って更新しない。
  *
  * この時点では実体と監査行は保存済みで、戻せない。失敗を投げると保存済みの操作まで
- * 失敗に見えるため、ここで捕まえてログだけ残す。残った行は旧形式として検出され、
- * 管理画面の修復で直せる。
+ * 失敗に見えるため、ここで捕まえる。短い間隔で数回だけ再試行する（一時的な失敗を吸収する）。
+ * 再試行でも失敗したらログに残す。残った行は旧形式として検出され、行番号つきで状態欄に出る。
+ * その行は管理画面の修復でも直せる。
+ *
+ * 再試行は同じ監査リースの中で行う。リースを離れると次の操作が鎖を伸ばし、この行を
+ * スタンプすると後続の prev_hash と食い違うため、リース内でのみやり直す。
  */
+const STAMP_RETRY_ATTEMPTS = 3;
+const STAMP_RETRY_WAIT_MS = 50;
+
 async function stampLatestAuditRowWithId(
   db: D1Database,
   owner: number,
@@ -677,11 +687,19 @@ async function stampLatestAuditRowWithId(
   action: string,
   auditRowId?: number,
 ): Promise<void> {
-  try {
-    await stampLatestAuditRowWithIdUnsafe(db, owner, entityId, invoiceId, action, auditRowId);
-  } catch (error) {
-    console.error(`監査行をID込み形式に直せませんでした（owner=${owner} entity_id=${entityId} action=${action}）。状態欄で検出して修復できます。`, error);
+  let lastError: unknown = null;
+  for (let attempt = 1; attempt <= STAMP_RETRY_ATTEMPTS; attempt += 1) {
+    try {
+      await stampLatestAuditRowWithIdUnsafe(db, owner, entityId, invoiceId, action, auditRowId);
+      return;
+    } catch (error) {
+      lastError = error;
+      if (attempt < STAMP_RETRY_ATTEMPTS) {
+        await new Promise((resolve) => setTimeout(resolve, STAMP_RETRY_WAIT_MS));
+      }
+    }
   }
+  console.error(`監査行をID込み形式に直せませんでした（行 ${auditRowId ?? '不明'} owner=${owner} entity_id=${entityId} action=${action}）。再試行でも失敗した行として状態欄に出ます。`, lastError);
 }
 
 async function stampLatestAuditRowWithIdUnsafe(
@@ -821,10 +839,11 @@ export interface AuditRow {
 }
 
 /** 監査ログの閲覧（管理者のみ）。新しい順。 */
-export async function listAudit(
+async function listAuditInternal(
   db: D1Database,
   owner: number,
-  options: { limit?: number; entity?: string; query?: string } = {},
+  options: { limit?: number; entity?: string; query?: string },
+  range: { fromId?: number | null; toId?: number | null } | null,
 ): Promise<AuditRow[]> {
   // 条件は固定の文字列だけを連結する（値はすべて bind で渡す）。
   const sqlParts = [
@@ -842,28 +861,55 @@ export async function listAudit(
     );
     params.push(pattern, pattern, pattern, pattern);
   }
-  const limit = Math.min(500, Math.max(1, options.limit ?? 100));
-  sqlParts.push('ORDER BY id DESC LIMIT ?');
-  params.push(limit);
+  if (range) {
+    // 修復前書き出し: 全体集合 [fromId, toId] を LIMIT なく取る。範囲なし（壊れた行あり等）は空。
+    if (range.fromId == null || range.toId == null || range.toId < range.fromId) return [];
+    sqlParts.push('AND id >= ? AND id <= ?');
+    params.push(range.fromId, range.toId);
+    sqlParts.push('ORDER BY id ASC');
+  } else {
+    const limit = Math.min(500, Math.max(1, options.limit ?? 100));
+    sqlParts.push('ORDER BY id DESC LIMIT ?');
+    params.push(limit);
+  }
   const result = await db.prepare(sqlParts.join(' ')).bind(...params).all<AuditRow>();
   return result.results ?? [];
 }
 
-/** ハッシュ鎖の検証結果。旧形式の行は壊れていないが、ID改ざんを検出できない弱さを持つ。 */
-export interface AuditVerifyResult {
-  /** 壊れている行の id。なければ null。 */
-  brokenId: number | null;
-  /** 旧形式（id を含まない入力でハッシュされた行）の id 一覧。 */
-  legacyIds: number[];
+/** 監査ログの閲覧（管理者のみ）。新しい順。 */
+export async function listAudit(
+  db: D1Database,
+  owner: number,
+  options: { limit?: number; entity?: string; query?: string } = {},
+): Promise<AuditRow[]> {
+  return listAuditInternal(db, owner, options, null);
 }
 
 /**
- * ハッシュ鎖を先頭から検算し、壊れと旧形式を分けて返す。
+ * 修復前の書き出し用に、修復で書き直す行をすべて取る。
  *
- * 旧形式の行は `hash_input` が id なし入力で、実際の entity_id / invoice_id を含まない。
- * そのため、その行の ID だけを書き換えても検出できない（VULN-02 の再監査）。
- * 旧形式があることは `legacyIds` で明示し、「壊れなし」と「安全に検算できる」を分ける。
+ * 最新500行の制限で古い行が抜けると、修復後に元の行と比べられない。そのため、範囲を
+ * [fromId, toId] で指定して LIMIT なしで取る。範囲が無い（壊れた行がある等）ときは空を返す。
+ * 検索条件（entity/query）は画面の検索欄の書き出しには使わない。修復前は常に全範囲が対象。
  */
+export async function listRepairAuditExport(
+  db: D1Database,
+  owner: number,
+  range: { fromId: number | null; toId: number | null },
+): Promise<AuditRow[]> {
+  return listAuditInternal(db, owner, {}, range);
+}
+
+/** ハッシュ鎖の検証結果。旧形式の行は壊れていないが、ID改ざんを検出できない弱さを持つ。 */
+export interface AuditVerifyResult {
+  brokenId: number | null;
+  legacyIds: number[];
+  /** スタンプし損ねた行（ID込み入力に直す前の保存形のまま残った旧形式行）。 */
+  unstampedIds: number[];
+  /** 修復で直す行数と影響範囲。壊れた行があるときは直さない。 */
+  repairPreview: AuditRepairPreview;
+}
+
 interface AuditChainRow {
   id: number; entity: string; entity_id: number | null; invoice_id: number | null;
   action: string; before_json: string | null; after_json: string | null;
@@ -895,42 +941,61 @@ async function checkAuditRow(
   return (await sha256Hex(idless)) === row.hash ? 'legacy' : 'broken';
 }
 
-/** 全行を検算する。壊れた行があれば途中で止める。 */
+/**
+ * ハッシュ鎖を先頭から検算し、壊れと旧形式を分けて返す。壊れた行があれば途中で止める。
+ * 旧形式の行は `hash_input` が id なし入力で、実際の entity_id / invoice_id を含まない。
+ * そのため、その行の ID だけを書き換えても検出できない（VULN-02 の再監査）。
+ */
 async function scanAuditChain(
   rows: AuditChainRow[],
   owner: number,
-): Promise<{ brokenId: number | null; legacyIds: number[]; firstLegacyIndex: number }> {
+): Promise<{ brokenId: number | null; legacyIds: number[]; unstampedIds: number[]; firstLegacyIndex: number }> {
   let previous = '';
   const legacyIds: number[] = [];
+  const unstampedIds: number[] = [];
   let firstLegacyIndex = -1;
   for (let i = 0; i < rows.length; i += 1) {
     const row = rows[i]!;
     // チェーン導入前の行（hash が空）は検証対象外。最初の非空ハッシュから見る。
     if (row.hash === '') continue;
     const state = await checkAuditRow(row, owner, previous);
-    if (state === 'broken') return { brokenId: row.id, legacyIds, firstLegacyIndex };
+    if (state === 'broken') return { brokenId: row.id, legacyIds, unstampedIds, firstLegacyIndex };
     if (state === 'legacy') {
       legacyIds.push(row.id);
+      // ID込み入力へ直す前の保存形のままで、再試行でもスタンプできなかった行。
+      if (row.hash_input != null) unstampedIds.push(row.id);
       if (firstLegacyIndex < 0) firstLegacyIndex = i;
     }
     previous = row.hash;
   }
-  return { brokenId: null, legacyIds, firstLegacyIndex };
+  return { brokenId: null, legacyIds, unstampedIds, firstLegacyIndex };
 }
 
-/**
- * ハッシュ鎖を先頭から検算し、壊れと旧形式を分けて返す。
- *
- * 旧形式の行は `hash_input` が id なし入力で、実際の entity_id / invoice_id を含まない。
- * そのため、その行の ID だけを書き換えても検出できない（VULN-02 の再監査）。
- * 旧形式があることは `legacyIds` で明示し、「壊れなし」と「安全に検算できる」を分ける。
- */
 export async function verifyAuditChainDetailed(db: D1Database, owner: number): Promise<AuditVerifyResult> {
-  const { brokenId, legacyIds } = await scanAuditChain(await loadAuditChain(db, owner), owner);
-  return { brokenId, legacyIds };
+  const rows = await loadAuditChain(db, owner);
+  const scan = await scanAuditChain(rows, owner);
+  const base = { brokenId: scan.brokenId, legacyIds: scan.legacyIds, unstampedIds: scan.unstampedIds };
+  if (scan.brokenId != null) {
+    return { ...base, repairPreview: { brokenId: scan.brokenId, legacyCount: scan.legacyIds.length, affectedCount: 0, fromId: null, toId: null } };
+  }
+  // 直す範囲は最初の旧形式行から末尾まで（hash が空の行は除く）。
+  let affectedCount = 0;
+  let fromId: number | null = null;
+  let toId: number | null = null;
+  for (let i = scan.firstLegacyIndex; i >= 0 && i < rows.length; i += 1) {
+    const row = rows[i]!;
+    if (row.hash === '') continue;
+    affectedCount += 1;
+    if (fromId === null) fromId = row.id;
+    toId = row.id;
+  }
+  return {
+    ...base,
+    repairPreview: { brokenId: null, legacyCount: scan.legacyIds.length, affectedCount, fromId, toId },
+  };
 }
 
-/** ハッシュ鎖を先頭から検算する。壊れている行の id を返す（壊れていなければ null）。旧形式の有無は `verifyAuditChainDetailed` で見る。 */
+/** ハッシュ鎖を先頭から検算する。壊れている行の id を返す（壊れていなければ null） */
 export async function verifyAuditChain(db: D1Database, owner: number): Promise<number | null> {
   return (await verifyAuditChainDetailed(db, owner)).brokenId;
 }
@@ -1318,12 +1383,32 @@ export async function setInvoiceStatus(
   });
 }
 
-/** 残った発行済み PDF を検出し、必要なら削除する結果。 */
+/** 残った発行済み PDF を検出し、必要なら削除する結果。`entries` は90日ルールの判定つき。 */
 export interface OrphanPdfSweepResult {
   /** 検出時に残っていたキーの一覧。 */
   orphans: string[];
+  /** 判定つきの一覧。画面は削除できない理由をこれで表示する。 */
+  entries: OrphanPdfEntry[];
   /** 列挙自体ができなかった場合のエラー本文。 */
   error?: string;
+}
+
+/** キーから請求書の最終発行日時を引く（残った PDF の90日判定用）。無い請求書は null。 */
+async function issuedAtByInvoice(db: D1Database, owner: number, keys: string[]): Promise<Map<number, string | null>> {
+  const found = new Map<number, string | null>();
+  const ids = new Set<number>();
+  for (const key of keys) {
+    const id = invoiceIdFromIssuedPdfKey(key);
+    if (id !== null) ids.add(id);
+  }
+  for (const id of ids) {
+    const row = await db
+      .prepare('SELECT issued_at FROM invoices WHERE id = ? AND owner_id = ?')
+      .bind(id, owner)
+      .first<{ issued_at: string | null }>();
+    found.set(id, row?.issued_at ?? null);
+  }
+  return found;
 }
 
 /**
@@ -1332,11 +1417,13 @@ export interface OrphanPdfSweepResult {
  * PDFの `put` が成功したのに発行確定（`markIssued`）が競合で失敗し、削除も失敗したときに残る。
  * 列挙できなければ何も返さず、`error` を返す（推測で消さない）。
  * プレフィックスは `issued/<owner>/` に限るので、他の所有者のファイルには触れない。
+ * 各キーは請求書の最終発行から90日以上経ったものだけ削除できる（スクリプトと同じ条件）。
  */
 export async function listOrphanPdfs(
   kv: { list(options?: { prefix?: string; cursor?: string }): Promise<{ keys: { name: string }[]; list_complete: boolean; cursor?: string }> },
   db: D1Database,
   owner: number,
+  now: Date = new Date(),
 ): Promise<OrphanPdfSweepResult> {
   const prefix = `issued/${owner}/`;
   const names: string[] = [];
@@ -1348,31 +1435,35 @@ export async function listOrphanPdfs(
       cursor = page.list_complete ? undefined : page.cursor;
     } while (cursor);
   } catch (error) {
-    return { orphans: [], error: error instanceof Error ? error.message : String(error) };
+    return { orphans: [], entries: [], error: error instanceof Error ? error.message : String(error) };
   }
   const rows = await db
     .prepare("SELECT issued_pdf_key FROM invoices WHERE owner_id = ? AND issued_pdf_key IS NOT NULL AND issued_pdf_key != ''")
     .bind(owner)
     .all<{ issued_pdf_key: string }>();
   const known = new Set((rows.results ?? []).map((row) => row.issued_pdf_key));
-  return { orphans: names.filter((name) => !known.has(name)) };
+  const orphans = names.filter((name) => !known.has(name));
+  const entries = entriesForOrphans(orphans, await issuedAtByInvoice(db, owner, orphans), now);
+  return { orphans, entries };
 }
 
 /**
  * 画面が状態欄で見た残った PDF だけを削除する。
  *
- * 渡されたキーのうち、この時点でも DB に無いものだけを消す。途中で発行が
- * 確定したファイルは DB に登録されるため消えない。
+ * 渡されたキーのうち、この時点でも DB に無く、最終発行から90日以上経ったものだけを消す。
+ * 途中で発行が確定したファイルは DB に登録されるため消えない。
+ * 画面を経由しないリクエストでも90日ルールを守る（スクリプトと同じ条件）。
  */
 export async function deleteOrphanPdfs(
   kv: { list(options?: { prefix?: string; cursor?: string }): Promise<{ keys: { name: string }[]; list_complete: boolean; cursor?: string }>; delete(key: string): Promise<unknown> },
   db: D1Database,
   owner: number,
   requested: string[],
+  now: Date = new Date(),
 ): Promise<OrphanPdfSweepResult & { deleted: string[] }> {
-  const sweep = await listOrphanPdfs(kv, db, owner);
-  if (sweep.error) return { orphans: [], deleted: [], error: '一覧を取得できませんでした' };
-  const allowed = new Set(sweep.orphans);
+  const sweep = await listOrphanPdfs(kv, db, owner, now);
+  if (sweep.error) return { orphans: [], entries: [], deleted: [], error: '一覧を取得できませんでした' };
+  const allowed = new Set(sweep.entries.filter((entry) => entry.eligible).map((entry) => entry.key));
   const deleted: string[] = [];
   for (const key of requested) {
     if (!allowed.has(key)) continue;
@@ -1383,8 +1474,8 @@ export async function deleteOrphanPdfs(
       // 消せなかった分は残す。次回の検出でもう一度分かる。
     }
   }
-  const after = await listOrphanPdfs(kv, db, owner);
-  return { orphans: after.orphans, deleted };
+  const after = await listOrphanPdfs(kv, db, owner, now);
+  return { orphans: after.orphans, entries: after.entries, deleted };
 }
 
 /** バイト列の SHA-256（16進）。発行した PDF の同一性に使う（issue #12）。 */

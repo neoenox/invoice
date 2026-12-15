@@ -43,7 +43,8 @@ export function partitionByReferenced(candidates, referencedKeys) {
  * 日付が確定できないため、minAgeDays が 0 でも実行対象にしない（dry-run の一覧には残る）。
  */
 export function selectExecutableCandidates(entries, now, minAgeDays) {
-  const threshold = (minAgeDays ?? 0) * 24 * 60 * 60 * 1000;
+  const days = Number(minAgeDays ?? 0);
+  const threshold = (Number.isFinite(days) && days > 0 ? days : 0) * 24 * 60 * 60 * 1000;
   const keys = [];
   for (const e of entries ?? []) {
     const at = e?.issuedAt ? Date.parse(e.issuedAt) : NaN;

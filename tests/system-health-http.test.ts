@@ -58,8 +58,11 @@ function d1(db: DatabaseSync): D1Database {
 }
 
 interface HealthBody {
-  audit: { supported: boolean; brokenId?: number | null; legacyIds?: number[]; detail?: string };
+  audit: { supported: boolean; brokenId?: number | null; legacyIds?: number[]; unstampedIds?: number[];
+    repairPreview?: { brokenId: number | null; legacyCount: number; affectedCount: number; fromId: number | null; toId: number | null };
+    detail?: string };
   orphanPdfs: string[];
+  orphanPdfEntries?: { key: string; issuedAt: string | null; eligible: boolean; reason: string }[];
   orphanPdfError?: string;
 }
 
@@ -161,16 +164,35 @@ describe('Worker版 新API: 旧形式の検出と修復（画面のAPI経由）'
     const before = (await (await request('/api/system/health', adminCookie)).json()) as HealthBody;
     expect(before.audit.brokenId).toBeNull();
     expect(before.audit.legacyIds).toContain(legacyId);
+    // スタンプ前の保存形の行は、行番号つきで分かる。
+    expect(before.audit.unstampedIds).toEqual([legacyId]);
+    // 修復の前に、直す行数と影響範囲が分かる。書き直すのはこの行だけ（末尾の行）。
+    expect(before.audit.repairPreview).toEqual({
+      brokenId: null, legacyCount: 1, affectedCount: 1, fromId: legacyId, toId: legacyId,
+    });
+
+    // 修復前に監査一覧を書き出せる（CSV）。検索なしで全件を取る想定の経路。
+    const csvRes = await request('/api/audit/export', adminCookie);
+    expect(csvRes.status).toBe(200);
+    const csv = await csvRes.text();
+    expect(csv).toContain('ハッシュ');
+    expect(csvRes.headers.get('content-disposition') ?? '').toContain('audit.csv');
+
+    // 修復前書き出し（?range=repair）には、書き直す行がすべて入る。
+    const repairCsv = await (await request('/api/audit/export?range=repair', adminCookie)).text();
+    expect(repairCsv).toContain('行番号');
+    expect(repairCsv).toContain(String(legacyId));
 
     // 一般ユーザーは直せない。
     expect((await request('/api/audit/repair', memberCookie, { method: 'POST' })).status).toBe(403);
 
     const repaired = (await (await request('/api/audit/repair', adminCookie, { method: 'POST' })).json()) as {
-      repaired: number; brokenId: number | null; audit: { brokenId: number | null; legacyIds: number[] };
+      repaired: number; brokenId: number | null; audit: { brokenId: number | null; legacyIds: number[]; unstampedIds?: number[] };
     };
     expect(repaired.brokenId).toBeNull();
     expect(repaired.repaired).toBeGreaterThanOrEqual(1);
     expect(repaired.audit.legacyIds).toEqual([]);
+    expect(repaired.audit.unstampedIds).toEqual([]);
 
     const after = (await (await request('/api/system/health', adminCookie)).json()) as HealthBody;
     expect(after.audit.brokenId).toBeNull();
@@ -182,12 +204,67 @@ describe('Worker版 新API: 旧形式の検出と修復（画面のAPI経由）'
     const tampered = (await (await request('/api/system/health', adminCookie)).json()) as HealthBody;
     expect(tampered.audit.brokenId).toBe(legacyId);
 
+    // 壊れた行があるときはプレビューでも直さないことが分かる。
+    const brokenHealth = (await (await request('/api/system/health', adminCookie)).json()) as HealthBody;
+    expect(brokenHealth.audit.repairPreview?.brokenId).toBe(legacyId);
+    expect(brokenHealth.audit.repairPreview?.affectedCount).toBe(0);
+
     // 壊れた行があるときはrepairで直さず、その行を返す。
     const refused = (await (await request('/api/audit/repair', adminCookie, { method: 'POST' })).json()) as {
       repaired: number; brokenId: number | null;
     };
     expect(refused.repaired).toBe(0);
     expect(refused.brokenId).toBe(legacyId);
+  });
+});
+
+describe('Worker版: 修復前書き出しは書き直す行をすべて含める', () => {
+  it('旧形式行が最新500行の外にあっても、?range=repair の書き出しに含まれる', async () => {
+    const invoice = (await (await request('/api/invoices', adminCookie, { method: 'POST' })).json()) as { id: number };
+    const legacyId = await downgradeCreateRowToLegacy(invoice.id);
+
+    // 旧形式行より新しい監査行を501行足す（最新500行だけでは旧形式行が抜ける）。
+    // 後続行は鎖に沿わせる: prev_hash=前の行の hash、hash は withIds 入力の sha256。
+    const last = db
+      .prepare('SELECT id, hash FROM audit_log ORDER BY id DESC LIMIT 1')
+      .get() as unknown as { id: number; hash: string };
+    let prevHash = last.hash;
+    const insert = db.prepare(
+      "INSERT INTO audit_log (owner_id, entity, entity_id, invoice_id, action, before_json, after_json, at, actor, prev_hash, hash, hash_input) VALUES (?, 'invoice', ?, ?, 'update', NULL, '{}', '2026-01-01T00:00:00.000Z', 'admin@example.com', ?, ?, NULL)",
+    );
+    db.exec('BEGIN');
+    try {
+      for (let i = 0; i < 501; i += 1) {
+        const at = '2026-01-01T00:00:00.000Z';
+        const input = [prevHash, adminId, 'invoice', invoice.id, invoice.id, 'update', '', '{}', at, 'admin@example.com'].join('\u001f');
+        const hash = createHash('sha256').update(input).digest('hex');
+        insert.run(adminId, invoice.id, invoice.id, prevHash, hash);
+        prevHash = hash;
+      }
+      db.exec('COMMIT');
+    } catch (e) {
+      db.exec('ROLLBACK');
+      throw e;
+    }
+
+    const health = (await (await request('/api/system/health', adminCookie)).json()) as HealthBody;
+    expect(health.audit.legacyIds).toContain(legacyId);
+    expect(health.audit.repairPreview?.fromId).toBe(legacyId);
+    expect(health.audit.repairPreview?.affectedCount).toBeGreaterThanOrEqual(502);
+
+    // 従来の書き出し（検索つき・最新500行）では古い行が抜ける。
+    const plainCsv = await (await request('/api/audit/export', adminCookie)).text();
+    expect(plainCsv).not.toContain(`\n${legacyId},`);
+
+    // 修復前書き出しには、書き直す行すべて（旧形式行と後続501行）が行番号つきで入る。
+    const repairCsv = await (await request('/api/audit/export?range=repair', adminCookie)).text();
+    const lines = repairCsv.replace(/^\uFEFF/, '').trimEnd().split('\r\n');
+    expect(lines[0]).toContain('行番号');
+    const ids = lines.slice(1).map((line) => Number(line.split(',')[0]));
+    expect(ids).toContain(legacyId);
+    expect(ids).toHaveLength(health.audit.repairPreview!.affectedCount);
+    expect(ids[0]).toBe(legacyId);
+    expect(ids[ids.length - 1]).toBe(health.audit.repairPreview!.toId);
   });
 });
 
@@ -201,10 +278,14 @@ describe('Worker版 新API: 残ったPDFの検出と削除（画面のAPI経由�
     kv.set(gone, '%PDF gone');
     kv.set(otherOwner, '%PDF other');
     kv.set(`image/${adminId}/logo.png`, 'png');
-    db.prepare('UPDATE invoices SET issued_pdf_key = ? WHERE id = ?').run(kept, invoice.id);
+    db.prepare("UPDATE invoices SET issued_pdf_key = ?, issued_at = '2026-01-01T00:00:00.000Z' WHERE id = ?").run(kept, invoice.id);
 
     const before = (await (await request('/api/system/health', adminCookie)).json()) as HealthBody;
     expect(before.orphanPdfs).toEqual([gone]);
+    // 最終発行が古いので、削除できる判定で理由が空になる。
+    expect(before.orphanPdfEntries).toEqual([
+      { key: gone, issuedAt: '2026-01-01T00:00:00.000Z', eligible: true, reason: '' },
+    ]);
 
     // 一般ユーザーは削除できない。
     expect((await request('/api/orphan-pdfs/cleanup', memberCookie, { method: 'POST', body: '{}' })).status).toBe(403);
@@ -239,6 +320,21 @@ describe('Worker版 新API: 残ったPDFの検出と削除（画面のAPI経由�
 
     const after = (await (await request('/api/system/health', adminCookie)).json()) as HealthBody;
     expect(after.orphanPdfs).toEqual([]);
+
+    // 最終発行から90日経っていない残件は、削除を求めても消えず、理由が返る。
+    const young = `issued/${adminId}/${invoice.id}/young.pdf`;
+    kv.set(young, '%PDF young');
+    db.prepare("UPDATE invoices SET issued_at = ? WHERE id = ?").run(new Date().toISOString(), invoice.id);
+    const youngHealth = (await (await request('/api/system/health', adminCookie)).json()) as HealthBody;
+    expect(youngHealth.orphanPdfs).toEqual([young]);
+    expect(youngHealth.orphanPdfEntries?.[0]?.eligible).toBe(false);
+    expect(youngHealth.orphanPdfEntries?.[0]?.reason).toContain('90日');
+    const youngAttempt = (await (await request('/api/orphan-pdfs/cleanup', adminCookie, {
+      method: 'POST',
+      body: JSON.stringify({ keys: [young] }),
+    })).json()) as { deleted: string[] };
+    expect(youngAttempt.deleted).toEqual([]);
+    expect(kv.has(young)).toBe(true);
   });
 });
 
@@ -283,11 +379,14 @@ describe('ローカル版 新API（HTTP・認証なし）', () => {
     fs.writeFileSync(path.join(dataDir, keptRel), '%PDF kept');
     fs.writeFileSync(path.join(dataDir, goneRel), '%PDF gone');
     fs.writeFileSync(path.join(dataDir, 'outside.pdf'), '%PDF outside');
-    localDb.prepare('UPDATE invoices SET issued_pdf_key = ? WHERE id = ?').run(keptRel, created.id);
+    localDb.prepare("UPDATE invoices SET issued_pdf_key = ?, issued_at = '2026-01-01T00:00:00.000Z' WHERE id = ?").run(keptRel, created.id);
 
     const health = (await (await fetch(`${base}/api/system/health`)).json()) as HealthBody;
     expect(health.audit.supported).toBe(false);
     expect(health.orphanPdfs).toEqual([goneRel]);
+    expect(health.orphanPdfEntries).toEqual([
+      { key: goneRel, issuedAt: '2026-01-01T00:00:00.000Z', eligible: true, reason: '' },
+    ]);
 
     const specified = (await (await post('/api/orphan-pdfs/cleanup', { keys: [goneRel, keptRel, '../outside.pdf'] })).json()) as {
       orphans: string[]; deleted: string[];

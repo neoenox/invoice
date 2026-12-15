@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import type { D1Database } from '@cloudflare/workers-types';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { CustomerSnapshot, Invoice, InvoiceInput } from '../shared/types';
-import { createInvoice, duplicateInvoice, saveInvoice, verifyAuditChain } from '../worker/repo';
+import { createInvoice, duplicateInvoice, saveInvoice, verifyAuditChain, verifyAuditChainDetailed } from '../worker/repo';
 import { createFirstAdmin } from '../worker/users';
 
 /**
@@ -40,8 +40,22 @@ let db: DatabaseSync;
 let owner: number;
 /** batch の途中で失敗させる文（SQL の部分一致）。null なら失敗させない。 */
 let failOn: string | null;
+/**
+ * スタンプ UPDATE の失敗を何回か挟む。UPDATE audit_log ... SET hash の run() のうち、
+ * 先頭からこの回数だけ例外にする。再試行で吸収できるか、再試行でも残るかを見る。
+ */
+let stampFailuresLeft = 0;
+let stampAttempts = 0;
 
 function execute(sql: string, values: SQLValue[]) {
+  // スタンプの UPDATE だけを数えて、指定回数だけ失敗させる（再試行の確認用）。
+  if (/^UPDATE audit_log SET hash/.test(sql.trim())) {
+    stampAttempts += 1;
+    if (stampFailuresLeft > 0) {
+      stampFailuresLeft -= 1;
+      throw new Error('D1_ERROR: injected stamp failure');
+    }
+  }
   const result = db.prepare(sql).run(...values);
   return { meta: { changes: Number(result.changes), last_row_id: Number(result.lastInsertRowid) } };
 }
@@ -84,6 +98,8 @@ beforeEach(async () => {
     db.exec(fs.readFileSync(path.join(MIGRATIONS, name), 'utf8'));
   }
   failOn = null;
+  stampFailuresLeft = 0;
+  stampAttempts = 0;
   database = d1();
   owner = (await createFirstAdmin(database, PASSWORD_PEPPER, EMAIL, PASSWORD))!;
 });
@@ -182,6 +198,34 @@ describe('createInvoice の原子性', () => {
     // ID を書き換えると壊れた行として出る。
     db.prepare('UPDATE audit_log SET entity_id = 999999 WHERE id = ?').run(row.id);
     expect(await verifyAuditChain(database, owner)).toBe(row.id);
+  });
+
+  it('スタンプが一回失敗しても再試行で直り、鎖は通る', async () => {
+    stampFailuresLeft = 1;
+    const invoice = await createInvoice(database, owner, '2026-12-08');
+
+    // 失敗1回 + 成功1回で、再試行が効いたことが分かる。
+    expect(stampAttempts).toBeGreaterThanOrEqual(2);
+    const row = db.prepare("SELECT id, hash_input FROM audit_log WHERE action = 'create'").get() as unknown as { id: number; hash_input: string };
+    expect(row.hash_input).toContain(`\u001finvoice\u001f${invoice.id}\u001f${invoice.id}\u001f`);
+    const verified = await verifyAuditChainDetailed(database, owner);
+    expect(verified.brokenId).toBeNull();
+    expect(verified.unstampedIds).toEqual([]);
+    expect(verified.legacyIds).toEqual([]);
+  });
+
+  it('スタンプが再試行でも失敗したら、操作は成功扱いで行番号つきで分かる', async () => {
+    stampFailuresLeft = 99;
+    const invoice = await createInvoice(database, owner, '2026-12-08');
+
+    // 請求書は作られている。再試行は短い回数で止まる。
+    expect(invoice.id).toBeGreaterThan(0);
+    expect(stampAttempts).toBe(3);
+    const row = db.prepare("SELECT id FROM audit_log WHERE action = 'create'").get() as unknown as { id: number };
+    const verified = await verifyAuditChainDetailed(database, owner);
+    expect(verified.brokenId).toBeNull();
+    expect(verified.unstampedIds).toEqual([row.id]);
+    expect(verified.legacyIds).toEqual([row.id]);
   });
 
   it('監査 INSERT が失敗しても、先に作った請求書の鎖は壊さない', async () => {

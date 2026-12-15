@@ -408,6 +408,7 @@ export function createApp(dataDir: string): AppContext {
     const scan = scanOrphanPdfs(dataDir, db);
     res.json({
       orphanPdfs: scan.orphans,
+      orphanPdfEntries: scan.entries,
       ...(scan.error ? { orphanPdfError: scan.error } : {}),
       audit: { supported: false, detail: 'ローカル版には監査ログがありません' },
     });
@@ -416,13 +417,16 @@ export function createApp(dataDir: string): AppContext {
   app.post('/api/orphan-pdfs/cleanup', (req, res) => {
     const body = (req.body ?? {}) as { keys?: unknown };
     const keys = Array.isArray(body.keys) ? body.keys.filter((k): k is string => typeof k === 'string') : [];
-    if (!keys.length) return res.json({ orphans: scanOrphanPdfs(dataDir, db).orphans, deleted: [] });
+    if (!keys.length) {
+      const scan = scanOrphanPdfs(dataDir, db);
+      return res.json({ orphans: scan.orphans, entries: scan.entries, deleted: [] });
+    }
     const deleted: string[] = [];
     for (const key of keys) {
       if (deleteOrphanPdf(dataDir, db, key)) deleted.push(key);
     }
     const after = scanOrphanPdfs(dataDir, db);
-    res.json({ orphans: after.orphans, deleted });
+    res.json({ orphans: after.orphans, entries: after.entries, deleted });
   });
 
   app.get('/api/auth/status', (_req, res) => {

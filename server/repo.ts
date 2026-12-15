@@ -2,16 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { computeTotals, lineAmount, monthEnd, nextInvoiceNumber, todayISO } from '../shared/calc';
-import type {
-  Customer,
-  CustomerSnapshot,
-  Invoice,
-  InvoiceInput,
-  InvoiceLine,
-  InvoiceSummary,
-  Item,
-  Settings,
-} from '../shared/types';
+import { entriesForOrphans, invoiceIdFromIssuedPdfKey, judgeOrphanPdf } from '../shared/orphan-pdf';
+import type { Customer, CustomerSnapshot, Invoice, InvoiceInput, InvoiceLine, InvoiceSummary, Item, OrphanPdfEntry, Settings } from '../shared/types';
 
 interface InvoiceRow {
   id: number;
@@ -475,26 +467,44 @@ export function issuedPdfKeysLocal(db: DatabaseSync): Set<string> {
 export interface OrphanPdfScanResult {
   /** 検出時に残っていた相対キー（`issued/<id>/<hash>.pdf`）の一覧。 */
   orphans: string[];
+  /** 判定つきの一覧。画面は削除できない理由をこれで表示する。 */
+  entries: OrphanPdfEntry[];
   /** 列挙自体ができなかった場合のエラー本文。 */
   error?: string;
+}
+
+/** キーから請求書の最終発行日時を引く（残った PDF の90日判定用）。無い請求書は null。 */
+function issuedAtByInvoiceLocal(db: DatabaseSync, keys: string[]): Map<number, string | null> {
+  const found = new Map<number, string | null>();
+  const ids = new Set<number>();
+  for (const key of keys) {
+    const id = invoiceIdFromIssuedPdfKey(key);
+    if (id !== null) ids.add(id);
+  }
+  for (const id of ids) {
+    const row = db.prepare('SELECT issued_at FROM invoices WHERE id = ?').get(id) as { issued_at: string | null } | undefined;
+    found.set(id, row?.issued_at ?? null);
+  }
+  return found;
 }
 
 /**
  * `dataDir/issued` 配下を走査し、DBの issued_pdf_key に無い PDF を「残ったファイル」として返す。
  * PDFを書いたのに発行確定が競合で失敗し、削除も失敗したときに残る。
  * 列挙できなければ何も返さず（削除もしない）、`error` を返す。
+ * 各ファイルは請求書の最終発行から90日以上経ったものだけ削除できる（スクリプトと同じ条件）。
  */
-export function scanOrphanPdfs(dataDir: string, db: DatabaseSync): OrphanPdfScanResult {
+export function scanOrphanPdfs(dataDir: string, db: DatabaseSync, now: Date = new Date()): OrphanPdfScanResult {
   const base = path.join(dataDir, 'issued');
-  if (!fs.existsSync(base)) return { orphans: [] };
+  if (!fs.existsSync(base)) return { orphans: [], entries: [] };
   const orphans: string[] = [];
   try {
     const known = issuedPdfKeysLocal(db);
     const stack: string[] = [base];
     while (stack.length) {
       const dir = stack.pop()!;
-      const entries = fs.readdirSync(dir);
-      for (const name of entries) {
+      const entriesOfDir = fs.readdirSync(dir);
+      for (const name of entriesOfDir) {
         const full = path.join(dir, name);
         const stat = fs.lstatSync(full);
         if (stat.isSymbolicLink()) continue; // リンク先は辿らない
@@ -507,14 +517,16 @@ export function scanOrphanPdfs(dataDir: string, db: DatabaseSync): OrphanPdfScan
       }
     }
   } catch (error) {
-    return { orphans: [], error: error instanceof Error ? error.message : String(error) };
+    return { orphans: [], entries: [], error: error instanceof Error ? error.message : String(error) };
   }
   orphans.sort();
-  return { orphans };
+  const entries = entriesForOrphans(orphans, issuedAtByInvoiceLocal(db, orphans), now);
+  return { orphans, entries };
 }
 
 /**
  * 残った PDF を1件削除する。DBに登録されているキーは消さない。
+ * 最終発行から90日経っていないもの（日付が分からないものを含む）も消さない。
  * `dataDir` の外を指定されたら消さずに false を返す。
  */
 export function normalizePdfKey(key: string): string | null {
@@ -525,12 +537,16 @@ export function normalizePdfKey(key: string): string | null {
   return parts.join('/');
 }
 
-export function deleteOrphanPdf(dataDir: string, db: DatabaseSync, key: string): boolean {
+export function deleteOrphanPdf(dataDir: string, db: DatabaseSync, key: string, now: Date = new Date()): boolean {
   const normalizedKey = normalizePdfKey(key);
   if (!normalizedKey || !normalizedKey.startsWith('issued/') || !normalizedKey.endsWith('.pdf')) return false;
   // DB側の登録キーも正規化してから比べる（登録側に表記揺れがあっても同値として扱う）。
   const known = new Set([...issuedPdfKeysLocal(db)].map(normalizePdfKey).filter((k): k is string => k != null));
   if (known.has(normalizedKey)) return false;
+  // 画面を経由しないリクエストでも90日ルールを守る（スクリプトと同じ条件）。
+  const invoiceId = invoiceIdFromIssuedPdfKey(normalizedKey);
+  const issuedAt = invoiceId !== null ? issuedAtByInvoiceLocal(db, [normalizedKey]).get(invoiceId) ?? null : null;
+  if (!judgeOrphanPdf(normalizedKey, issuedAt, now).eligible) return false;
   const full = path.resolve(dataDir, normalizedKey.split('/').join(path.sep));
   const base = path.resolve(dataDir, 'issued');
   if (!full.startsWith(base + path.sep)) return false;

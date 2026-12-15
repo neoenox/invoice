@@ -7,7 +7,7 @@ import type { D1Database } from '@cloudflare/workers-types';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { scanOrphanPdfs, deleteOrphanPdf } from '../server/repo';
 import { openDb as openLocalDb } from '../server/db';
-import { repairLegacyAuditChain, verifyAuditChainDetailed } from '../worker/repo';
+import { listRepairAuditExport, repairLegacyAuditChain, verifyAuditChainDetailed } from '../worker/repo';
 
 /**
  * 旧形式監査行の修復と、残った PDF の検出・削除（VULN-02 の残件）。
@@ -140,6 +140,58 @@ describe('旧形式監査行の修復', () => {
     expect(result.brokenId).toBe(row.id);
   });
 
+  it('プレビューは直す行数と影響範囲を返し、何も書かない', async () => {
+    const { owner } = insertLegacyChain();
+    const db1 = d1(db);
+    const before = (await verifyAuditChainDetailed(db1, owner)).repairPreview;
+    // 旧形式1行、範囲は両行（後続の hash も組み直す）。
+    expect(before.brokenId).toBeNull();
+    expect(before.legacyCount).toBe(1);
+    expect(before.affectedCount).toBe(2);
+    expect(before.fromId).toBe(1);
+    expect(before.toId).toBe(2);
+    // プレビューでは何も変わらない。
+    const verified = await verifyAuditChainDetailed(db1, owner);
+    expect(verified.legacyIds).toHaveLength(1);
+  });
+
+  it('壊れた行があるときプレビューは直さないことを伝え、修復もしない', async () => {
+    const { owner } = insertLegacyChain();
+    const db1 = d1(db);
+    const row = db.prepare('SELECT id FROM audit_log ORDER BY id LIMIT 1').get() as { id: number };
+    db.prepare("UPDATE audit_log SET action = 'tampered' WHERE id = ?").run(row.id);
+    const preview = (await verifyAuditChainDetailed(db1, owner)).repairPreview;
+    expect(preview.brokenId).toBe(row.id);
+    expect(preview.affectedCount).toBe(0);
+    expect(preview.fromId).toBeNull();
+    const result = await repairLegacyAuditChain(db1, owner);
+    expect(result.repaired).toBe(0);
+    expect(result.brokenId).toBe(row.id);
+  });
+
+  it('旧形式が無ければプレビューも直すものは0', async () => {
+    const owner = ownerRow.id;
+    const preview = (await verifyAuditChainDetailed(d1(db), owner)).repairPreview;
+    expect(preview).toEqual({ brokenId: null, legacyCount: 0, affectedCount: 0, fromId: null, toId: null });
+  });
+
+  it('書き出し用取得は範囲をすべて返し、範囲なしでは空', async () => {
+    const { owner } = insertLegacyChain();
+    const db1 = d1(db);
+    const preview = (await verifyAuditChainDetailed(db1, owner)).repairPreview;
+    const rows = await listRepairAuditExport(db1, owner, preview);
+    // 書き直す2行がすべて入り、古い順である。
+    expect(rows.map((r) => r.id)).toEqual([1, 2]);
+    // 範囲が無ければ空。
+    expect(await listRepairAuditExport(db1, owner, { fromId: null, toId: null })).toEqual([]);
+    // 壊れた行があるときプレビューは範囲なしなので、書き出しも空（直さない条件と同じ）。
+    const row = db.prepare('SELECT id FROM audit_log ORDER BY id LIMIT 1').get() as { id: number };
+    db.prepare("UPDATE audit_log SET action = 'tampered' WHERE id = ?").run(row.id);
+    const brokenPreview = (await verifyAuditChainDetailed(db1, owner)).repairPreview;
+    expect(brokenPreview.affectedCount).toBe(0);
+    expect(await listRepairAuditExport(db1, owner, brokenPreview)).toEqual([]);
+  });
+
   it('旧形式が無ければ直す行はない', async () => {
     const owner = ownerRow.id;
     const at = '2026-01-01T00:00:00.000Z';
@@ -165,8 +217,14 @@ describe('残った PDF の検出（ローカル版）', () => {
       testDb.prepare('INSERT INTO invoices (number, issue_date, due_date, customer_json, note, created_at, updated_at, issued_pdf_key) VALUES (?,?,?,?,?,?,?,?)')
         .run('INV-1', '2026-01-01', '2026-01-02', '{}', '', '2026-01-01', '2026-01-01', 'issued/1/keep.pdf');
 
+      testDb.prepare("UPDATE invoices SET issued_at = '2026-01-01T00:00:00.000Z' WHERE issued_pdf_key = 'issued/1/keep.pdf'").run();
+
       const scan = scanOrphanPdfs(root, testDb as never);
+
       expect(scan.orphans).toEqual(['issued/1/gone.pdf']);
+      expect(scan.entries).toHaveLength(1);
+      // 最終発行が古いので消せる判定になる。
+      expect(scan.entries[0]?.eligible).toBe(true);
 
       expect(deleteOrphanPdf(root, testDb as never, 'issued/1/gone.pdf')).toBe(true);
       expect(fs.existsSync(orphan)).toBe(false);
@@ -178,6 +236,30 @@ describe('残った PDF の検出（ローカル版）', () => {
       fs.writeFileSync(note, 'note');
       expect(deleteOrphanPdf(root, testDb as never, 'issued/1/note.txt')).toBe(false);
       expect(fs.existsSync(note)).toBe(true);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('最終発行から90日経っていない残件は検出だけして消さず、理由を返す', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orphan-young-'));
+    try {
+      const testDb = openDbLocal(root);
+      const young = path.join(root, 'issued', '1', 'young.pdf');
+      fs.mkdirSync(path.dirname(young), { recursive: true });
+      fs.writeFileSync(young, '%PDF young');
+      const now = new Date().toISOString();
+      testDb.prepare('INSERT INTO invoices (number, issue_date, due_date, customer_json, note, created_at, updated_at, issued_pdf_key, issued_at) VALUES (?,?,?,?,?,?,?,?,?)')
+        .run('INV-2', '2026-01-01', '2026-01-02', '{}', '', now, now, 'issued/1/keep.pdf', now);
+
+      const scan = scanOrphanPdfs(root, testDb as never);
+      expect(scan.orphans).toEqual(['issued/1/young.pdf']);
+      expect(scan.entries).toHaveLength(1);
+      expect(scan.entries[0]?.eligible).toBe(false);
+      expect(scan.entries[0]?.reason).toContain('90日');
+
+      expect(deleteOrphanPdf(root, testDb as never, 'issued/1/young.pdf')).toBe(false);
+      expect(fs.existsSync(young)).toBe(true);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
