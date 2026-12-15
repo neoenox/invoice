@@ -1,7 +1,7 @@
 name: Recovery counts (read-only)
 
 # RECOVERY-0008.md steps 2-4 (READ ONLY). No restore, no writes to D1 or KV.
-# Prints only counts to the job log. No backup file is kept or uploaded:
+# Prints only compact counts to the job log. No backup file is kept or uploaded:
 # production data (PII) must not go to Artifacts or the repo.
 # Trigger manually from the Actions tab (workflow_dispatch).
 
@@ -30,48 +30,32 @@ jobs:
 
       - run: npm ci --no-audit --no-fund
 
-      - name: Step 2 - time-travel info (read only)
-        run: npx wrangler d1 time-travel info invoice --timestamp 2026-12-09T02:56:00Z
-
-      - name: Migrations recorded (read only)
-        run: npx wrangler d1 execute invoice --remote --json --command "SELECT name FROM d1_migrations ORDER BY id"
-
-      - name: Step 3a - counts per table (read only)
-        run: npx wrangler d1 execute invoice --remote --json --command "SELECT (SELECT COUNT(*) FROM users) AS users, (SELECT COUNT(*) FROM invoices) AS invoices, (SELECT COUNT(*) FROM invoice_lines) AS lines, (SELECT COUNT(*) FROM customers) AS customers, (SELECT COUNT(*) FROM items) AS items, (SELECT COUNT(*) FROM settings) AS settings, (SELECT COUNT(*) FROM user_settings) AS user_settings, (SELECT COUNT(*) FROM audit_log) AS audit, (SELECT COUNT(*) FROM pdf_leases) AS pdf_leases, (SELECT COUNT(*) FROM pdf_render_log) AS pdf_render_log, (SELECT COUNT(*) FROM audit_lease) AS audit_lease, (SELECT COUNT(*) FROM login_failures) AS login_failures, (SELECT COUNT(*) FROM signup_attempts) AS signup_attempts"
-
-      - name: Step 3b - detail breakdowns (read only)
+      - name: Counts (compact, read only)
         run: |
-          npx wrangler d1 execute invoice --remote --json --command "SELECT status, role, COUNT(*) AS n FROM users GROUP BY status, role"
-          npx wrangler d1 execute invoice --remote --json --command "SELECT status, COUNT(*) AS n FROM invoices GROUP BY status"
-          npx wrangler d1 execute invoice --remote --json --command "SELECT COUNT(*) AS issued_with_pdf FROM invoices WHERE issued_pdf_key IS NOT NULL AND issued_pdf_key <> ''"
-          npx wrangler d1 execute invoice --remote --json --command "SELECT COUNT(*) AS invoices_with_lines FROM invoices i WHERE EXISTS (SELECT 1 FROM invoice_lines l WHERE l.invoice_id = i.id)"
+          q() {
+            # $1 label, $2 SQL -> prints "LABEL {json results}"
+            echo "== $1 =="
+            npx wrangler d1 execute invoice --remote --json --command "$2" 2>/dev/null | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{try{const j=JSON.parse(s);console.log(JSON.stringify(j[0].results))}catch(e){console.log('PARSE_ERR')}})"
+          }
+          q BOOKMARK_INFO "SELECT 1 AS ok"
+          npx wrangler d1 time-travel info invoice --timestamp 2026-12-09T02:56:00Z 2>/dev/null | grep -E "bookmark|Timestamp" || true
+          q MIGRATIONS "SELECT COUNT(*) AS n, MAX(name) AS last FROM d1_migrations"
+          q COUNTS "SELECT (SELECT COUNT(*) FROM users) AS users, (SELECT COUNT(*) FROM invoices) AS invoices, (SELECT COUNT(*) FROM invoice_lines) AS lines, (SELECT COUNT(*) FROM customers) AS customers, (SELECT COUNT(*) FROM items) AS items, (SELECT COUNT(*) FROM settings) AS settings, (SELECT COUNT(*) FROM user_settings) AS user_settings, (SELECT COUNT(*) FROM audit_log) AS audit, (SELECT COUNT(*) FROM pdf_leases) AS pdf_leases, (SELECT COUNT(*) FROM pdf_render_log) AS pdf_render_log, (SELECT COUNT(*) FROM audit_lease) AS audit_lease, (SELECT COUNT(*) FROM login_failures) AS login_failures, (SELECT COUNT(*) FROM signup_attempts) AS signup_attempts"
+          q USERS_BY "SELECT status, role, COUNT(*) AS n FROM users GROUP BY status, role"
+          q INVOICES_BY "SELECT status, COUNT(*) AS n FROM invoices GROUP BY status"
+          q ISSUED "SELECT COUNT(*) AS issued_with_pdf FROM invoices WHERE issued_pdf_key IS NOT NULL AND issued_pdf_key <> ''"
+          q WITH_LINES "SELECT COUNT(*) AS invoices_with_lines FROM invoices i WHERE EXISTS (SELECT 1 FROM invoice_lines l WHERE l.invoice_id = i.id)"
+          q AFTER_T "SELECT (SELECT COUNT(*) FROM users WHERE created_at > '2026-12-09T02:56:00Z') AS users_after, (SELECT COUNT(*) FROM invoices WHERE created_at > '2026-12-09T02:56:00Z') AS invoices_created_after, (SELECT COUNT(*) FROM invoices WHERE updated_at > '2026-12-09T02:56:00Z') AS invoices_updated_after, (SELECT COUNT(*) FROM invoice_lines l JOIN invoices i ON i.id=l.invoice_id WHERE i.created_at > '2026-12-09T02:56:00Z') AS lines_on_new_invoices, (SELECT COUNT(*) FROM customers WHERE created_at > '2026-12-09T02:56:00Z') AS customers_after, (SELECT COUNT(*) FROM items WHERE created_at > '2026-12-09T02:56:00Z') AS items_after, (SELECT COUNT(*) FROM audit_log WHERE at > '2026-12-09T02:56:00Z') AS audit_after"
+          q RANGES "SELECT (SELECT MIN(at) FROM audit_log) AS first_audit, (SELECT MAX(at) FROM audit_log) AS last_audit, (SELECT MIN(created_at) FROM invoices) AS first_invoice, (SELECT MAX(created_at) FROM invoices) AS last_invoice, (SELECT MIN(created_at) FROM users) AS first_user, (SELECT MAX(created_at) FROM users) AS last_user"
 
-      - name: Step 3c - after 2026-12-09T02:56:00Z (read only)
+      - name: KV key counts only (read only, no values)
         run: |
-          echo "T = 2026-12-09T02:56:00Z (restore target). created_at/updated_at/at are TEXT ISO8601."
-          npx wrangler d1 execute invoice --remote --json --command "SELECT COUNT(*) AS users_created_after FROM users WHERE created_at > '2026-12-09T02:56:00Z'"
-          npx wrangler d1 execute invoice --remote --json --command "SELECT COUNT(*) AS invoices_created_after, SUM(CASE WHEN updated_at > '2026-12-09T02:56:00Z' THEN 1 ELSE 0 END) AS invoices_updated_after FROM invoices"
-          npx wrangler d1 execute invoice --remote --json --command "SELECT COUNT(*) AS lines_on_invoices_created_after FROM invoice_lines l JOIN invoices i ON i.id = l.invoice_id WHERE i.created_at > '2026-12-09T02:56:00Z'"
-          npx wrangler d1 execute invoice --remote --json --command "SELECT COUNT(*) AS customers_created_after FROM customers WHERE created_at > '2026-12-09T02:56:00Z'"
-          npx wrangler d1 execute invoice --remote --json --command "SELECT COUNT(*) AS items_created_after FROM items WHERE created_at > '2026-12-09T02:56:00Z'"
-          npx wrangler d1 execute invoice --remote --json --command "SELECT COUNT(*) AS audit_after FROM audit_log WHERE at > '2026-12-09T02:56:00Z'"
-          npx wrangler d1 execute invoice --remote --json --command "SELECT MIN(at) AS first_audit_at, MAX(at) AS last_audit_at, MIN(created_at) AS first_invoice_created, MAX(created_at) AS last_invoice_created FROM audit_log CROSS JOIN invoices LIMIT 1"
-
-      - name: Step 4a - KV key counts only (read only, no values)
-        run: |
-          npx wrangler kv key list --binding ASSETS_KV --remote > kv-keys.json
-          node -e "const fs=require('fs'); const keys=JSON.parse(fs.readFileSync('kv-keys.json','utf8')).map(e=>e.name||e.key).filter(Boolean); const c={}; for(const k of keys){const p=k.split('/')[0]; c[p]=(c[p]||0)+1;} console.log('KV total keys:',keys.length); for(const p of Object.keys(c).sort()) console.log('KV '+p+'/ :',c[p]);"
+          npx wrangler kv key list --binding ASSETS_KV --remote > kv-keys.json 2>/dev/null || echo "[]"
+          node -e "const fs=require('fs'); let keys=[]; try{keys=JSON.parse(fs.readFileSync('kv-keys.json','utf8')).map(e=>e.name||e.key).filter(Boolean)}catch(e){} const c={}; for(const k of keys){const p=k.split('/')[0]; c[p]=(c[p]||0)+1;} console.log('KV_COUNTS total='+keys.length+' '+JSON.stringify(c));"
           rm -f kv-keys.json
 
-      - name: Step 4b - size check only, no export is kept (read only)
+      - name: Export size only, file deleted (read only)
         run: |
           npx wrangler d1 export invoice --remote --output /tmp/invoice.sql -y > /tmp/export.log 2>&1 || true
-          if [ -f /tmp/invoice.sql ]; then
-            echo "D1 export bytes: $(wc -c < /tmp/invoice.sql)"
-            echo "D1 export lines: $(wc -l < /tmp/invoice.sql)"
-            sha256sum /tmp/invoice.sql
-          else
-            echo "export failed; log tail:"
-            tail -20 /tmp/export.log
-          fi
+          if [ -f /tmp/invoice.sql ]; then echo "EXPORT_BYTES $(wc -c < /tmp/invoice.sql) LINES $(wc -l < /tmp/invoice.sql)"; sha256sum /tmp/invoice.sql | cut -c1-16; else echo "EXPORT_FAILED"; tail -5 /tmp/export.log; fi
           rm -f /tmp/invoice.sql /tmp/export.log
