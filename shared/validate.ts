@@ -40,30 +40,33 @@ export function itemTaxCategory(taxRate: number, value: unknown): string {
 }
 
 /**
- * 登録番号の検査用数字（末尾1桁）。
+ * 登録番号の検査用数字（先頭1桁）。
  *
- * 国税庁の仕様: 先頭12桁について奇数桁は1倍・偶数桁は2倍し、それぞれの積の
- * 各桁を足し合わせた合計 S から `9 - (S mod 9)` を求める（issue #117）。
+ * 国税庁の法人番号の仕様: 基礎番号12桁について最下位を1桁目として、
+ * 奇数桁は1倍・偶数桁は2倍し、それぞれの積の各桁を足し合わせた合計 S から
+ * `9 - (S mod 9)` を求める。登録番号は「T」+ 法人番号（検査用数字1桁 + 基礎番号12桁）。
+ * 例: 基礎番号 700110005901 の検査用数字は 8 で、法人番号は 8700110005901。
  */
-function registrationCheckDigit(digits: string): number {
+function registrationCheckDigit(baseDigits: string): number {
   let sum = 0;
-  for (let index = 0; index < 12; index += 1) {
-    const product = Number(digits[index]) * (index % 2 === 0 ? 1 : 2);
+  for (let fromRight = 0; fromRight < 12; fromRight += 1) {
+    const digit = Number(baseDigits[11 - fromRight]);
+    const product = digit * (fromRight % 2 === 0 ? 1 : 2);
     sum += Math.floor(product / 10) + (product % 10);
   }
   return 9 - (sum % 9);
 }
 
 /**
- * 適格請求書発行事業者の登録番号は「T」+ 13桁の数字で、末尾は検査用数字。
+ * 適格請求書発行事業者の登録番号は「T」+ 13桁の数字で、先頭1桁は検査用数字。
  * 空欄は未登録（免税事業者など）として許す。帳票には登録番号を出さない（issue #151）。
  *
- * 形式だけでなく検査用数字まで見る（issue #117）。ただし実在性（登録が有効か）は
+ * 形式だけでなく検査用数字まで見る（#117、P2-01）。ただし実在性（登録が有効か）は
  * 国税庁の公表情報との照合が必要で、ここでは確かめていない。
  */
 export function isValidRegistrationNo(value: string): boolean {
   if (!/^T\d{13}$/.test(value)) return false;
-  return registrationCheckDigit(value.slice(1, 13)) === Number(value[13]);
+  return registrationCheckDigit(value.slice(2)) === Number(value[1]);
 }
 
 /** 全角の T / 数字を半角に揃える（日本語 IME 対策）。 */
