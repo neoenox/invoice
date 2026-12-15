@@ -100,6 +100,12 @@ function env(): Env {
       delete: async (key: string) => {
         store.delete(key);
       },
+      list: async (opts?: { prefix?: string; cursor?: string }) => ({
+        keys: [...store.keys()]
+          .filter((k) => !opts?.prefix || k.startsWith(opts.prefix))
+          .map((name) => ({ name })),
+        list_complete: true,
+      }),
     },
     ASSETS: { fetch: async () => new Response('<html>app</html>', { headers: { 'Content-Type': 'text/html' } }) },
     BROWSER: {},
@@ -236,6 +242,94 @@ describe('発行時のスナップショット', () => {
 
     // 先に成功した側のハッシュが残る（後勝ちで上書きされない）。
     expect(invoiceRow(invoice.id).issued_hash).toBe('h-new-1');
+  });
+
+  it('発行が先にリースを取ったら、途中で始めた孤児削除は正規PDFを消せない（P1-02）', async () => {
+    const invoice = await readyInvoice();
+    const ownerId = Number((db.prepare('SELECT id FROM users LIMIT 1').get() as { id: number }).id);
+    const key = `issued/${ownerId}/${invoice.id}/${'a'.repeat(64)}.pdf`;
+    const before = (await repo.getInvoice(database, ownerId, invoice.id))!;
+    const kv = {
+      list: async () => ({
+        keys: [...store.keys()].filter((name) => name.startsWith(`issued/${ownerId}/`)).map((name) => ({ name })),
+        list_complete: true,
+      }),
+      delete: async (name: string) => { store.delete(name); },
+    };
+
+    // 発行の再現: `store`（リースの中で KV に置く）の中で孤児削除を始める。
+    // 旧実装では置く作業がリースの外にあったため、削除がこの間に割り込めた。
+    // 新実装では削除はリースが空くまで待つので、登録済みとして判定され消えない。
+    let deleting: Promise<{ deleted: string[] }> | undefined;
+    await repo.markIssued(database, ownerId, invoice.id, { hash: 'a'.repeat(64), key }, before.revision ?? 1, {
+      requireDraft: true,
+      store: async () => {
+        store.set(key, new TextEncoder().encode('%PDF-issued'));
+        deleting = repo.deleteOrphanPdfs(kv, database, ownerId, [key]);
+      },
+      discard: async () => { store.delete(key); },
+    });
+    const swept = await deleting!;
+
+    expect(swept.deleted).not.toContain(key);
+    const row = invoiceRow(invoice.id);
+    expect(row.issued_pdf_key).toBe(key);
+    expect(new TextDecoder().decode(store.get(key)!)).toBe('%PDF-issued');
+  });
+
+  it('孤児削除が先にリースを取ったら、発行はその後に置いて登録するので消えたファイルへ登録しない（P1-02）', async () => {
+    const invoice = await readyInvoice();
+    const ownerId = Number((db.prepare('SELECT id FROM users LIMIT 1').get() as { id: number }).id);
+    const key = `issued/${ownerId}/${invoice.id}/${'b'.repeat(64)}.pdf`;
+    const before = (await repo.getInvoice(database, ownerId, invoice.id))!;
+    // 削除対象の残骸として先に置いておく。
+    store.set(key, new TextEncoder().encode('%PDF-stale'));
+
+    // 削除の `delete`（リースの中）の中で発行を始める。発行はリースを待ってから
+    // 置き直し登録するので、DB のキーに対応するファイルが必ず存在する。
+    let issuing: Promise<void> | undefined;
+    const swept = await repo.deleteOrphanPdfs(
+      {
+        list: async () => ({
+          keys: [...store.keys()].filter((name) => name.startsWith(`issued/${ownerId}/`)).map((name) => ({ name })),
+          list_complete: true,
+        }),
+        delete: async (name: string) => {
+          store.delete(name);
+          issuing = repo.markIssued(database, ownerId, invoice.id, { hash: 'b'.repeat(64), key }, before.revision ?? 1, {
+            requireDraft: true,
+            store: async () => { store.set(key, new TextEncoder().encode('%PDF-issued')); },
+            discard: async () => { store.delete(key); },
+          });
+        },
+      },
+      database,
+      ownerId,
+      [key],
+    );
+    expect(swept.deleted).toContain(key);
+    await issuing!;
+
+    const row = invoiceRow(invoice.id);
+    expect(row.issued_pdf_key).toBe(key);
+    expect(new TextDecoder().decode(store.get(key)!)).toBe('%PDF-issued');
+  });
+
+  it('登録に失敗したら、リースの中で置いたPDFを消す（P1-02）', async () => {
+    const invoice = await readyInvoice();
+    const ownerId = Number((db.prepare('SELECT id FROM users LIMIT 1').get() as { id: number }).id);
+    const key = `issued/${ownerId}/${invoice.id}/${'c'.repeat(64)}.pdf`;
+
+    // 存在しない revision を渡すと登録が競合で失敗する。
+    await expect(
+      repo.markIssued(database, ownerId, invoice.id, { hash: 'c'.repeat(64), key }, 9999, {
+        requireDraft: true,
+        store: async () => { store.set(key, new TextEncoder().encode('%PDF-issued')); },
+        discard: async () => { store.delete(key); },
+      }),
+    ).rejects.toThrow(repo.InvoiceConflictError);
+    expect(store.has(key)).toBe(false);
+    expect(invoiceRow(invoice.id).issued_pdf_key).toBeNull();
   });
 
   it('宛名が空なら発行しない', async () => {

@@ -25,12 +25,13 @@ import { app } from '../worker/worker';
  * 一切 await しない（文の間で別の保存が割り込まないようにする）。
  */
 
-const renderState = vi.hoisted(() => ({ count: 0 }));
+const renderState = vi.hoisted(() => ({ count: 0, onRender: null as null | (() => Promise<void>) }));
 
 vi.mock('../worker/pdf', () => ({
   PdfUnavailableError: class PdfUnavailableError extends Error {},
   renderPdf: async () => {
     renderState.count += 1;
+    if (renderState.onRender) await renderState.onRender();
     return new TextEncoder().encode(`%PDF-fake-${renderState.count}`);
   },
 }));
@@ -127,6 +128,7 @@ let onKvPut: (() => Promise<void>) | null;
 
 beforeEach(async () => {
   renderState.count = 0;
+  renderState.onRender = null;
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'invoice-integrity-'));
   db = new DatabaseSync(path.join(dir, 'invoice.db'));
   db.exec('PRAGMA foreign_keys = ON');
@@ -431,10 +433,10 @@ describe('発行の原子化（issue #40）', () => {
     expect(await verifyAuditChain(database, owner)).toBeNull();
   });
 
-  it('PDF 出力中に更新されたら 409 を返し、置いた PDF を KV から消す', async () => {
+  it('PDF 出力中に更新されたら 409 を返し、置いた PDF を残さない', async () => {
     const invoice = await readyInvoice();
-    // 描画して KV に置いた直後に、別のタブが保存した状況を作る。
-    onKvPut = async () => {
+    // 描画中に別のタブが保存した状況を作る。発行は描画後に現在の版を確認する。
+    renderState.onRender = async () => {
       const current = await stored(invoice.id);
       await saveInvoice(database, owner, invoice.id, invoiceInput(current, { note: '別のタブ' }), null, current.revision ?? 1);
     };
@@ -443,7 +445,8 @@ describe('発行の原子化（issue #40）', () => {
 
     expect(response.status).toBe(409);
     expect(((await response.json()) as { error: string }).error).toContain('再読み込み');
-    expect(kvDeleted).toHaveLength(1);
+    // 新しい版で発行しないので、置く前に止める。置いた後に消す必要はない。
+    expect(kvDeleted).toHaveLength(0);
     expect(kvStore.size).toBe(0);
 
     const after = await stored(invoice.id);
