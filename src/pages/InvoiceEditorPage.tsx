@@ -10,8 +10,9 @@ import { formatDateJa, formatMoney, lineAmount, parseQuantity } from '../../shar
 import type { Customer, Item, Settings } from '../../shared/types';
 import { MAX_LINES, TAX_CATEGORIES } from '../../shared/validate';
 import { api } from '../api';
-import { PreviewPane } from '../components/PreviewPane';
 import { downloadBlob } from '../download';
+import { SaveQueue } from '../save-queue';
+import { PreviewPane } from '../components/PreviewPane';
 import { draftTotals, emptyLine, invalidQuantityLines, toDraft, toPayload, type Draft, type DraftLine } from '../draft';
 
 const HONORIFICS = ['御中', '様'];
@@ -78,13 +79,30 @@ export function InvoiceEditorPage({ id }: { id: number }) {
   draftRef.current = draft;
   /** サーバーが返した最新の revision（楽観ロック用）。 */
   const revisionRef = useRef<number | null>(null);
-  /** 自動保存を1本ずつ直列に流す（古い内容が新しい内容を上書きするのを防ぐ）。 */
-  const saveQueue = useRef<Promise<unknown>>(Promise.resolve());
   /**
    * 入力が変わった回数。保存の完了時に「まだ最新の内容か」を判定する（issue #74）。
    * 保存中に編集されたら、古い保存の完了で「保存済み」にしてはいけない。
    */
   const draftVersionRef = useRef(0);
+  /** 自動保存を1本ずつ直列に流す（古い内容が新しい内容を上書きするのを防ぐ）。 */
+  const saveQueueRef = useRef<SaveQueue<Draft> | null>(null);
+  if (!saveQueueRef.current) {
+    saveQueueRef.current = new SaveQueue<Draft>({
+      persist: async (value) => {
+        const saved = await api.saveInvoice(id, toPayload(value), revisionRef.current);
+        revisionRef.current = saved.revision ?? revisionRef.current;
+        return saved.revision ?? null;
+      },
+      getVersion: () => draftVersionRef.current,
+      getLatest: () => draftRef.current as Draft,
+      // 不正な数量を 0 で上書き保存しない。最新内容が不正なら発行/Excel を止める。
+      validate: (value) => {
+        const invalid = invalidQuantityLines(value);
+        return invalid.length ? quantityErrorMessage(invalid[0]!) : '';
+      },
+    });
+  }
+  const saveQueue = saveQueueRef.current;
 
   useEffect(() => {
     let cancelled = false;
@@ -104,41 +122,67 @@ export function InvoiceEditorPage({ id }: { id: number }) {
   }, [id]);
 
   /**
-   * 保存は Promise チェーンで直列化する。多重に呼ばれても同時に走るのは1本だけなので、
+   * 保存はキュー（{@link SaveQueue}）で直列化する。同時に走るのは1本だけなので、
    * 先に飛んだ古い保存が後から着地して新しい内容を上書きすることはない。
    * revision は実行時に読む（直前の保存で更新された値を使う）。
-   * 完了時は開始時の版と比べ、古ければ「保存済み」にしない（後続の保存を待つ）。
+   * 完了時は開始時の版と比べ、古ければ `false`（未保存）を返し「保存済み」にしない。
    */
   const save = useCallback(
     (value: Draft): Promise<boolean> => {
       setSaveState('saving');
       const version = draftVersionRef.current;
-      const run = saveQueue.current.then(async (): Promise<boolean> => {
-        try {
-          const saved = await api.saveInvoice(id, toPayload(value), revisionRef.current);
-          revisionRef.current = saved.revision ?? revisionRef.current;
-          if (version !== draftVersionRef.current) {
+      return saveQueue
+        .save(value, version)
+        .then((result) => {
+          if (result.failed) {
+            // 409（他の場所で更新）もここで表示する。自動リトライや強制上書きはしない。
+            setSaveState('error');
+            setError(saveQueue.lastError);
+            return false;
+          }
+          if (!result.ok) {
             // 保存中に編集された。この内容はサーバーに残っているが、手元は未保存のまま。
             // 数量エラーの表示（保存を呼ばない）だけは上書きしない。
+            // 発行/Excel は saveLatest() で最新版を保存し直してから進める（P1-01/P1-03）。
             setSaveState((current) => (current === 'invalid' ? current : 'saving'));
-            return true;
+            return false;
           }
           setSavedAt(new Date().toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' }));
           setSaveState('saved');
           setUnsaved(false);
           setError('');
           return true;
-        } catch (cause) {
-          // 409（他の場所で更新）もここで表示する。自動リトライや強制上書きはしない。
+        })
+        .catch(() => {
+          // SaveQueue.save() は throw しない想定。ここに来たらキュー側の問題として扱う。
           setSaveState('error');
-          setError((cause as Error).message);
           return false;
-        }
-      });
-      saveQueue.current = run;
-      return run;
+        });
     },
-    [id],
+    [saveQueue],
+  );
+
+  /**
+   * 画面の最新内容がサーバーに保存済みになるまで待つ（発行/Excel の前提条件）。
+   * 保存中に編集されたら最新内容を保存し直す。失敗したら `false` を返し、
+   * 呼び出し側は古い内容で出力しない。
+   */
+  const saveLatest = useCallback(
+    async (): Promise<boolean> => {
+      setSaveState('saving');
+      const ok = await saveQueue.saveLatest();
+      if (!ok) {
+        setSaveState('error');
+        setError(saveQueue.lastError || '保存に失敗しました');
+        return false;
+      }
+      setSavedAt(new Date().toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' }));
+      setSaveState('saved');
+      setUnsaved(false);
+      setError('');
+      return true;
+    },
+    [saveQueue],
   );
 
   useEffect(() => {
@@ -382,9 +426,9 @@ export function InvoiceEditorPage({ id }: { id: number }) {
     setExporting(true);
     setError('');
     try {
-      // 未完了の保存（デバウンス待ちで飛んだものも含む）が終わってから PDF を取る。
-      // 保存に失敗した（競合した）場合は、古い内容の PDF を出さないよう中断する。
-      if (!(await save(current))) return;
+      // 画面の最新内容がサーバーに保存済みになるまで待つ。保存中に編集されたら
+      // その最新内容を保存し直す。失敗したら古い内容で発行しない（P1-01/P1-03）。
+      if (!(await saveLatest())) return;
       const { blob, filename } = await api.downloadPdf(id);
       downloadBlob(blob, filename);
       // 発行はサーバー側で確定している。手元の status だけを反映するので、
@@ -414,8 +458,8 @@ export function InvoiceEditorPage({ id }: { id: number }) {
     setExportingExcel(true);
     setError('');
     try {
-      // PDF と同じく、保存に失敗した（競合した）ときは古い内容を出さない。
-      if (!(await save(current))) return;
+      // PDF と同じ前提。画面の最新内容が保存済みになってから Excel を落とす。
+      if (!(await saveLatest())) return;
       const { blob, filename } = await api.downloadInvoiceXlsx(id);
       downloadBlob(blob, filename);
     } catch (cause) {
