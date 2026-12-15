@@ -1451,8 +1451,16 @@ export async function listOrphanPdfs(
  * 画面が状態欄で見た残った PDF だけを削除する。
  *
  * 渡されたキーのうち、この時点でも DB に無く、最終発行から90日以上経ったものだけを消す。
- * 途中で発行が確定したファイルは DB に登録されるため消えない。
  * 画面を経由しないリクエストでも90日ルールを守る（スクリプトと同じ条件）。
+ *
+ * 発行は「KV へ置く → DB に登録する」順序で、その間に孤児削除が割り込むと
+ * 正規の PDF を消してしまう（P1-02）。これを防ぐため、判定と削除を監査リースの
+ * 中で行う。`markIssued` も同じリースを使うので、判定の後に発行が確定しても、
+ * 削除が終わるまで登録されない。
+ *
+ * - 発行が先: 登録されているので削除対象にならない。
+ * - 削除が先: 判定時点では孤児だが、削除が終わるまで発行は登録できないので、
+ *   消されたファイルは正規の PDF にはならない。
  */
 export async function deleteOrphanPdfs(
   kv: { list(options?: { prefix?: string; cursor?: string }): Promise<{ keys: { name: string }[]; list_complete: boolean; cursor?: string }>; delete(key: string): Promise<unknown> },
@@ -1461,21 +1469,25 @@ export async function deleteOrphanPdfs(
   requested: string[],
   now: Date = new Date(),
 ): Promise<OrphanPdfSweepResult & { deleted: string[] }> {
-  const sweep = await listOrphanPdfs(kv, db, owner, now);
-  if (sweep.error) return { orphans: [], entries: [], deleted: [], error: '一覧を取得できませんでした' };
-  const allowed = new Set(sweep.entries.filter((entry) => entry.eligible).map((entry) => entry.key));
-  const deleted: string[] = [];
-  for (const key of requested) {
-    if (!allowed.has(key)) continue;
-    try {
-      await kv.delete(key);
-      deleted.push(key);
-    } catch {
-      // 消せなかった分は残す。次回の検出でもう一度分かる。
+  // リースの中で判定と削除を行う。発行（`markIssued`）も同じリースを使うため、
+  // 判定の後に登録されても、削除中は登録されない（P1-02）。
+  return withAuditLease(db, owner, async () => {
+    const sweep = await listOrphanPdfs(kv, db, owner, now);
+    if (sweep.error) return { orphans: [] as string[], entries: [] as OrphanPdfEntry[], deleted: [] as string[], error: '一覧を取得できませんでした' };
+    const allowed = new Set(sweep.entries.filter((entry) => entry.eligible).map((entry) => entry.key));
+    const deleted: string[] = [];
+    for (const key of requested) {
+      if (!allowed.has(key)) continue;
+      try {
+        await kv.delete(key);
+        deleted.push(key);
+      } catch {
+        // 消せなかった分は残す。次回の検出でもう一度分かる。
+      }
     }
-  }
-  const after = await listOrphanPdfs(kv, db, owner, now);
-  return { orphans: after.orphans, entries: after.entries, deleted };
+    const after = await listOrphanPdfs(kv, db, owner, now);
+    return { orphans: after.orphans, entries: after.entries, deleted };
+  });
 }
 
 /** バイト列の SHA-256（16進）。発行した PDF の同一性に使う（issue #12）。 */
@@ -1494,6 +1506,17 @@ export async function hashBytes(bytes: Uint8Array): Promise<string> {
  * 再発行では `expectedIssuedHash`（描画前に読んだ issued_hash）も条件にする（issue #116）。
  * これが無いと、同じ revision のまま2つの再発行が両方成功し、返した PDF と DB の
  * `issued_hash` が食い違う。
+ *
+ * **孤児削除との競合対策（P1-02）**: PDF の実体を置く作業（`store`）も同じ監査
+ * リースの中で行う。以前は呼び出し側がリースの外で KV に置いてから登録して
+ * いたため、その間に孤児削除が「DB に無い PDF」として正規の PDF を消せた。
+ * 置くと登録をリースの1区間に閉じると、削除は発行の前か後かどちらか一方に
+ * 直列化され、登録済みの PDF を消すことも、登録直前の PDF を消すこともできない。
+ *
+ * `store` は省略できる（単体テストや既に置いたファイルの登録用）。渡したときは
+ * 登録が失敗したら置いたファイルの後片付けを呼び出し側に任せず、`discard` で
+ * 消す。`discard` を渡さなければ、この関数は置いたファイルを残さないことを
+ * 保証できないため、登録失敗時は例外として伝える。
  */
 export async function markIssued(
   db: D1Database,
@@ -1501,51 +1524,72 @@ export async function markIssued(
   id: number,
   snapshot: { hash: string; key: string; actor?: string | null },
   expectedRevision?: number | null,
-  options: { requireDraft?: boolean; expectedIssuedHash?: string | null } = {},
+  options: {
+    requireDraft?: boolean;
+    expectedIssuedHash?: string | null;
+    /** リースの中で PDF を KV に置く処理。省略時は置かない（登録だけ）。 */
+    store?: () => Promise<void>;
+    /** 登録に失敗したとき、置いた PDF を消す処理。失敗しても元の例外を投げ直す。 */
+    discard?: () => Promise<void>;
+  } = {},
 ): Promise<void> {
   const before = await getInvoice(db, owner, id);
   const expected = expectedRevision ?? before?.revision ?? 1;
+  // 描画中に別の保存が入っていたら、リースを取る前に止める。リースの中での競合は
+  // 「他の更新と重なりました」と紛らわしくなるため、先に現在の版を確認する。
+  // ロックを取る側と競合した場合はリース待ちで 409 になるが、内容は変わらない。
+  if (expectedRevision != null && (before == null || before.revision !== expectedRevision)) {
+    throw new InvoiceConflictError();
+  }
   await withAuditLease(db, owner, async () => {
-    const at = new Date().toISOString();
-    // UPDATE の WHERE と同じ組。更新が効かなければ監査ログも入らない。
-    const guard = updateGuard(id, owner, expected, at);
-    const audit = await auditStatement(
-      db,
-      owner,
-      { entity: 'invoice', entityId: id, invoiceId: id },
-      'issue',
-      undefined,
-      { hash: snapshot.hash, key: snapshot.key, issued_at: at },
-      snapshot.actor,
-      guard,
-    );
-    // 再発行は「描画前に読んだ issued_hash のまま」を条件にする（issue #116）。
-    const hashGuard =
-      options.expectedIssuedHash === undefined
-        ? ''
-        : options.expectedIssuedHash === null
-          ? ' AND issued_hash IS NULL'
-          : ' AND issued_hash = ?';
-    const [updated] = await db.batch([
-      db
-        .prepare(
-          `UPDATE invoices SET status = 'issued', issued_at = ?, issued_by = ?, issued_hash = ?, issued_pdf_key = ?, updated_at = ?
-           WHERE id = ? AND owner_id = ? AND revision = ?${options.requireDraft === false ? '' : " AND status = 'draft'"}${hashGuard}`,
-        )
-        .bind(
-          at,
-          snapshot.actor ?? null,
-          snapshot.hash,
-          snapshot.key,
-          at,
-          id,
-          owner,
-          expected,
-          ...(hashGuard.endsWith('?') ? [options.expectedIssuedHash] : []),
-        ),
-      audit,
-    ]);
-    if (!applied(updated)) throw new InvoiceConflictError();
+    // PDF の実体を置くのも登録も同じリースの中。この間に孤児削除は割り込めない。
+    await options.store?.();
+    try {
+      const at = new Date().toISOString();
+      // UPDATE の WHERE と同じ組。更新が効かなければ監査ログも入らない。
+      const guard = updateGuard(id, owner, expected, at);
+      const audit = await auditStatement(
+        db,
+        owner,
+        { entity: 'invoice', entityId: id, invoiceId: id },
+        'issue',
+        undefined,
+        { hash: snapshot.hash, key: snapshot.key, issued_at: at },
+        snapshot.actor,
+        guard,
+      );
+      // 再発行は「描画前に読んだ issued_hash のまま」を条件にする（issue #116）。
+      const hashGuard =
+        options.expectedIssuedHash === undefined
+          ? ''
+          : options.expectedIssuedHash === null
+            ? ' AND issued_hash IS NULL'
+            : ' AND issued_hash = ?';
+      const [updated] = await db.batch([
+        db
+          .prepare(
+            `UPDATE invoices SET status = 'issued', issued_at = ?, issued_by = ?, issued_hash = ?, issued_pdf_key = ?, updated_at = ?
+             WHERE id = ? AND owner_id = ? AND revision = ?${options.requireDraft === false ? '' : " AND status = 'draft'"}${hashGuard}`,
+          )
+          .bind(
+            at,
+            snapshot.actor ?? null,
+            snapshot.hash,
+            snapshot.key,
+            at,
+            id,
+            owner,
+            expected,
+            ...(hashGuard.endsWith('?') ? [options.expectedIssuedHash] : []),
+          ),
+        audit,
+      ]);
+      if (!applied(updated)) throw new InvoiceConflictError();
+    } catch (error) {
+      // 登録できなかった PDF は残さない（リースの中で消すので、孤児削除と競合しない）。
+      await options.discard?.().catch(() => undefined);
+      throw error;
+    }
   });
 }
 

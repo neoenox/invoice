@@ -584,7 +584,15 @@ app.post('/api/orphan-pdfs/cleanup', async (c) => {
   if (!admin) return c.json({ error: '管理者のみ操作できます' }, 403);
   const body = await readJson(c).catch(() => ({}) as Record<string, unknown>);
   const requested = Array.isArray(body.keys) ? body.keys.filter((k): k is string => typeof k === 'string') : [];
-  return c.json(await repo.deleteOrphanPdfs(c.env.ASSETS_KV, c.env.DB, admin.id, requested));
+  try {
+    // 発行（`markIssued`）と同じ監査リースの中で削除する（P1-02）。
+    return c.json(await repo.deleteOrphanPdfs(c.env.ASSETS_KV, c.env.DB, admin.id, requested));
+  } catch (error) {
+    if (error instanceof repo.AuditLeaseBusyError) {
+      return c.json({ error: '他の更新と重なりました。少し待ってからもう一度お試しください。' }, 409);
+    }
+    throw error;
+  }
 });
 
 app.get('/api/account', async (c) => {
@@ -1008,20 +1016,28 @@ app.post('/api/invoices/:id/pdf', async (c) => {
     const pdf = await renderPdf(html, c.env);
     const hash = await repo.hashBytes(pdf);
     const key = `issued/${owner}/${id}/${hash}.pdf`;
-    await c.env.ASSETS_KV.put(key, pdf);
+    // 描画中に別の保存が入っていたら、リースを取る前に止める。リースの中で
+    // 競合しても内容は変わらないが、「他の更新と重なりました」と紛らわしくなる。
+    const currentBeforeIssue = await repo.getInvoice(c.env.DB, owner, id);
+    if (
+      currentBeforeIssue == null ||
+      currentBeforeIssue.revision !== (invoice.revision ?? 1) ||
+      (invoice.status === 'issued' && currentBeforeIssue.issued_hash !== (invoice.issued_hash ?? null))
+    ) {
+      return c.json({ error: '請求書が更新されました。再読み込みしてから発行してください。' }, 409);
+    }
     try {
-      // 描画前に読んだ revision を渡す。描画中に更新されていたら発行しない（issue #40）。
-      // 通常発行は「下書きのときだけ」を条件にし、同じ下書きの二重発行を片方だけにする（issue #96）。
+      // PDF の実体を置く（`store`）も `markIssued` のリースの中で行う。
+      // リースの外で置くと、その間に孤児削除が正規の PDF を消せる（P1-02）。
+      // 登録に失敗したときの後片付け（`discard`）もリースの中で行う。
       await repo.markIssued(c.env.DB, owner, id, { hash, key, actor: await actorEmail(c) }, invoice.revision ?? 1, {
         requireDraft: invoice.status !== 'issued' && !reissue,
         // 発行済みを作り直すときは、描画前に読んだ issued_hash から変わっていないことを条件にする（issue #116）。
         expectedIssuedHash: invoice.status === 'issued' ? (invoice.issued_hash ?? null) : undefined,
+        store: () => c.env.ASSETS_KV.put(key, pdf),
+        discard: () => c.env.ASSETS_KV.delete(key),
       });
     } catch (error) {
-      // 発行できなかった PDF は残さない。消せなければログを残す（状態欄で検出できる）。
-      await c.env.ASSETS_KV.delete(key).catch((cleanupError) => {
-        console.error(`発行できなかった PDF を削除できませんでした: ${key}`, cleanupError);
-      });
       if (error instanceof repo.InvoiceConflictError) {
         return c.json({ error: '請求書が更新されました。再読み込みしてから発行してください。' }, 409);
       }

@@ -352,12 +352,25 @@ describe('適格請求書の入力（#20）', () => {
 
   it('検査用数字が合わない登録番号は 400（#117）', async () => {
     const userId = addUser('admin@example.com', 'admin');
-    // 123456789012 の検査用数字は 2。末尾を 3 にすると合わない。
-    const response = await send('PUT', '/api/settings', userId, { registration_no: 'T1234567890123' });
+    // 基礎番号 234567890122 の検査用数字は 1。先頭を 0 にすると合わない。
+    const response = await send('PUT', '/api/settings', userId, { registration_no: 'T0234567890122' });
 
     expect(response.status).toBe(400);
     expect(((await response.json()) as { error: string }).error).toContain('登録番号');
     expect(db.prepare('SELECT COUNT(*) AS n FROM user_settings WHERE user_id = ?').get(userId)).toEqual({ n: 0 });
+  });
+
+  it('公式の検査用数字で有効な登録番号を保存できる（P2-01）', async () => {
+    const userId = addUser('admin@example.com', 'admin');
+    // 旧実装（末尾基準）では拒否されていたが、公式仕様では有効な番号。
+    for (const value of ['T2982642521100', 'T8700110005901']) {
+      const response = await send('PUT', '/api/settings', userId, { registration_no: value });
+      expect(response.status).toBe(200);
+    }
+    const row = db.prepare('SELECT registration_no FROM user_settings WHERE user_id = ?').get(userId) as unknown as {
+      registration_no: string;
+    };
+    expect(row.registration_no).toBe('T8700110005901');
   });
 
   it('空の登録番号は許す（未登録事業者）', async () => {
