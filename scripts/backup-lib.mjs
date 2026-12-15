@@ -86,6 +86,14 @@ export function kvKeyToPath(key) {
   return segments.join(path.sep);
 }
 
+
+/** DB が参照する KV キー（発行済み PDF・ロゴ・印影）。orphan-cleanup.mjs と共有する（issue #155）。 */
+export const REFERENCED_KEYS_SQL = [
+  "SELECT issued_pdf_key AS key FROM invoices WHERE issued_pdf_key IS NOT NULL AND issued_pdf_key <> ''",
+  "UNION SELECT 'image/' || user_id || '/' || logo_file FROM user_settings WHERE logo_file IS NOT NULL AND logo_file <> ''",
+  "UNION SELECT 'image/' || user_id || '/' || hanko_file FROM user_settings WHERE hanko_file IS NOT NULL AND hanko_file <> ''",
+].join(' ');
+
 /**
  * D1 の参照キー一覧（`{ key }[]`）から、空文字と null を除いて重複を消す。
  * `SELECT … AS key` の結果をそのまま渡す想定（issue #43）。
