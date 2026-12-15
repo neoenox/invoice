@@ -209,6 +209,7 @@ export async function createCustomer(
       ),
     ]);
     const id = Number(results[0]?.meta.last_row_id);
+    await stampLatestAuditRowWithId(db, owner, id, id, 'create');
     return (await db.prepare('SELECT * FROM customers WHERE id = ? AND owner_id = ?').bind(id, owner).first<Customer>())!;
   });
 }
@@ -316,6 +317,7 @@ export async function createItem(
       ),
     ]);
     const id = Number(results[0]?.meta.last_row_id);
+    await stampLatestAuditRowWithId(db, owner, id, id, 'create');
     return (await db.prepare('SELECT * FROM items WHERE id = ? AND owner_id = ?').bind(id, owner).first<Item>())!;
   });
 }
@@ -520,11 +522,43 @@ interface AuditStatementOptions {
   /**
    * entity_id / invoice_id を INSERT 時に SQL 式で埋める（issue #68）。
    * 請求書の作成・複製は請求書 INSERT と監査 INSERT を1つの batch で確定させるため、
-   * 監査を組み立てる時点では請求書の id が分からない。このときハッシュ入力の id 部分は空に
-   * なり、その入力を `hash_input` に保存して `verifyAuditChain` が検算できるようにする
-   * （＝この行は entity_id / invoice_id 列がハッシュの対象外になる）。
+   * 監査を組み立てる時点では請求書の id が分からない。このときは id を含まない入力を
+   * `hash_input` に保存する。INSERT 直後（同じ監査リース内）に実際の id を含む入力へ
+   * スタンプし直す（`stampLatestAuditRowWithId`）ことで、検証では保存された
+   * `hash_input` が実際の entity_id / invoice_id を含むことまで確認できる（VULN-02）。
    */
   entityIdSql?: { sql: string; params: unknown[] };
+}
+
+/**
+ * 監査ハッシュの入力を組む。`withIds` が真なら実際の entity_id / invoice_id を入れ、
+ * 偽なら空にする（id が INSERT の後でしか分からない行用）。
+ */
+function buildHashInput(
+  prevHash: string,
+  owner: number,
+  entity: string,
+  entityId: number | null | undefined,
+  invoiceId: number | null | undefined,
+  action: string,
+  beforeJson: string | null,
+  afterJson: string | null,
+  at: string,
+  actor: string | null | undefined,
+  withIds: boolean,
+): string {
+  return [
+    prevHash,
+    owner,
+    entity,
+    withIds ? (entityId ?? '') : '',
+    withIds ? (invoiceId ?? '') : '',
+    action,
+    beforeJson ?? '',
+    afterJson ?? '',
+    at,
+    actor ?? '',
+  ].join('\u001f');
 }
 
 /**
@@ -557,19 +591,23 @@ async function auditStatement(
     .bind(owner)
     .first<{ hash: string }>();
   const prevHash = last?.hash ?? '';
-  const hashInput = [
+  const hashInput = buildHashInput(
     prevHash,
     owner,
     target.entity,
-    target.entityId ?? '',
-    target.invoiceId ?? '',
+    target.entityId,
+    target.invoiceId,
     action,
-    beforeJson ?? '',
-    afterJson ?? '',
+    beforeJson,
+    afterJson,
     at,
-    actor ?? '',
-  ].join('\u001f');
+    actor,
+    !options?.entityIdSql,
+  );
   const hash = await sha256Hex(hashInput);
+  // id を INSERT 時に埋める行は、まず id なし入力で INSERT し、呼び出し元が id 確定後に
+  // `stampLatestAuditRowWithId` で id 込み入力へスタンプし直す（VULN-02）。
+  const storedInput = options?.entityIdSql ? hashInput : null;
   const columns =
     'owner_id, entity, entity_id, invoice_id, action, before_json, after_json, at, actor, prev_hash, hash, hash_input';
   const where = guard ? ` WHERE EXISTS (${guard.sql})` : '';
@@ -590,7 +628,7 @@ async function auditStatement(
         actor ?? null,
         prevHash,
         hash,
-        hashInput,
+        storedInput,
         ...(guard?.params ?? []),
       );
   }
@@ -616,6 +654,66 @@ async function auditStatement(
       null,
       ...(guard?.params ?? []),
     );
+}
+
+/**
+ * id を INSERT 時に埋めた監査行を、実際の id を含む入力でハッシュし直す（VULN-02）。
+ *
+ * batch の中で決まる id をハッシュ入力に含めるため、INSERT 直後（同じ監査リース内で
+ * 続きの操作より前）に読み直し、対象を「この batch で入れた行」に限定して更新する。
+ * 対象の特定は `entity_id = ? AND invoice_id = ? AND action = ? AND prev_hash = ?` で行う。
+ * リース内は直列化されているため最新行がこの batch の行だが、id と操作名まで合わせることで
+ * 別リクエストの行を誤って更新しない。
+ *
+ * この時点では実体と監査行は保存済みで、戻せない。失敗を投げると保存済みの操作まで
+ * 失敗に見えるため、ここで捕まえてログだけ残す。残った行は旧形式として検出され、
+ * 管理画面の修復で直せる。
+ */
+async function stampLatestAuditRowWithId(
+  db: D1Database,
+  owner: number,
+  entityId: number | null,
+  invoiceId: number | null,
+  action: string,
+): Promise<void> {
+  try {
+    await stampLatestAuditRowWithIdUnsafe(db, owner, entityId, invoiceId, action);
+  } catch (error) {
+    console.error(`監査行をID込み形式に直せませんでした（owner=${owner} entity_id=${entityId} action=${action}）。状態欄で検出して修復できます。`, error);
+  }
+}
+
+async function stampLatestAuditRowWithIdUnsafe(
+  db: D1Database,
+  owner: number,
+  entityId: number | null,
+  invoiceId: number | null,
+  action: string,
+): Promise<void> {
+  const row = await db
+    .prepare(
+      'SELECT id, entity, entity_id, invoice_id, action, before_json, after_json, at, actor, prev_hash, hash, hash_input FROM audit_log'
+      + ' WHERE owner_id = ? AND entity_id = ? AND invoice_id = ? AND action = ? AND hash_input IS NOT NULL ORDER BY id DESC LIMIT 1',
+    )
+    .bind(owner, entityId, invoiceId, action)
+    .first<{
+      id: number; entity: string; entity_id: number | null; invoice_id: number | null;
+      action: string; before_json: string | null; after_json: string | null;
+      at: string; actor: string | null; prev_hash: string; hash: string; hash_input: string | null;
+    }>();
+  if (!row) throw new Error('監査行のスタンプ対象が見つかりませんでした');
+  const withIds = buildHashInput(
+    row.prev_hash, owner, row.entity, entityId, invoiceId, row.action,
+    row.before_json, row.after_json, row.at, row.actor, true,
+  );
+  const hash = await sha256Hex(withIds);
+  const updated = await db
+    .prepare(
+      'UPDATE audit_log SET hash = ?, hash_input = ? WHERE id = ? AND owner_id = ? AND entity_id = ? AND invoice_id = ? AND action = ? AND prev_hash = ?',
+    )
+    .bind(hash, withIds, row.id, owner, entityId, invoiceId, action, row.prev_hash)
+    .run();
+  if ((updated.meta.changes ?? 0) === 0) throw new Error('監査行のスタンプに失敗しました');
 }
 
 /** 監査リースの保持時間と待ち方。 */
@@ -747,57 +845,151 @@ export async function listAudit(
   return result.results ?? [];
 }
 
-/** ハッシュ鎖を先頭から検算する。壊れている行の id を返す（壊れていなければ null）。 */
-export async function verifyAuditChain(db: D1Database, owner: number): Promise<number | null> {
-  const rows = (
-    await db
-      .prepare(
-        'SELECT id, entity, entity_id, invoice_id, action, before_json, after_json, at, actor, prev_hash, hash, hash_input FROM audit_log WHERE owner_id = ? ORDER BY id',
-      )
-      .bind(owner)
-      .all<{
-        id: number;
-        entity: string;
-        entity_id: number | null;
-        invoice_id: number | null;
-        action: string;
-        before_json: string | null;
-        after_json: string | null;
-        at: string;
-        actor: string | null;
-        prev_hash: string;
-        hash: string;
-        hash_input: string | null;
-      }>()
-  ).results ?? [];
+/** ハッシュ鎖の検証結果。旧形式の行は壊れていないが、ID改ざんを検出できない弱さを持つ。 */
+export interface AuditVerifyResult {
+  /** 壊れている行の id。なければ null。 */
+  brokenId: number | null;
+  /** 旧形式（id を含まない入力でハッシュされた行）の id 一覧。 */
+  legacyIds: number[];
+}
 
+/**
+ * ハッシュ鎖を先頭から検算し、壊れと旧形式を分けて返す。
+ *
+ * 旧形式の行は `hash_input` が id なし入力で、実際の entity_id / invoice_id を含まない。
+ * そのため、その行の ID だけを書き換えても検出できない（VULN-02 の再監査）。
+ * 旧形式があることは `legacyIds` で明示し、「壊れなし」と「安全に検算できる」を分ける。
+ */
+interface AuditChainRow {
+  id: number; entity: string; entity_id: number | null; invoice_id: number | null;
+  action: string; before_json: string | null; after_json: string | null;
+  at: string; actor: string | null; prev_hash: string; hash: string; hash_input: string | null;
+}
+
+const AUDIT_CHAIN_SELECT =
+  'SELECT id, entity, entity_id, invoice_id, action, before_json, after_json, at, actor, prev_hash, hash, hash_input FROM audit_log WHERE owner_id = ? ORDER BY id';
+
+async function loadAuditChain(db: D1Database, owner: number): Promise<AuditChainRow[]> {
+  return (await db.prepare(AUDIT_CHAIN_SELECT).bind(owner).all<AuditChainRow>()).results ?? [];
+}
+
+/** 1行分の検算。壊れた行ならその行の id、旧形式なら 'legacy'、問題なければ 'ok'。 */
+async function checkAuditRow(
+  row: AuditChainRow,
+  owner: number,
+  previous: string,
+): Promise<'ok' | 'legacy' | 'broken'> {
+  if (row.prev_hash !== previous) return 'broken';
+  const withIds = buildHashInput(previous, owner, row.entity, row.entity_id, row.invoice_id, row.action, row.before_json, row.after_json, row.at, row.actor, true);
+  if (row.hash_input == null) return (await sha256Hex(withIds)) === row.hash ? 'ok' : 'broken';
+  if (row.hash_input === withIds) return (await sha256Hex(withIds)) === row.hash ? 'ok' : 'broken';
+  // 旧形式: スタンプ前の行は id なし入力を保存している。ハッシュが合えば旧形式として通すが、
+  // その行の ID だけを書き換えても検出できない。ID を書き換えた行は stored input が列から
+  // 組み直した id なし入力と一致しないため、'broken' になる。
+  const idless = buildHashInput(previous, owner, row.entity, row.entity_id, row.invoice_id, row.action, row.before_json, row.after_json, row.at, row.actor, false);
+  if (row.hash_input !== idless) return 'broken';
+  return (await sha256Hex(idless)) === row.hash ? 'legacy' : 'broken';
+}
+
+/** 全行を検算する。壊れた行があれば途中で止める。 */
+async function scanAuditChain(
+  rows: AuditChainRow[],
+  owner: number,
+): Promise<{ brokenId: number | null; legacyIds: number[]; firstLegacyIndex: number }> {
   let previous = '';
-  for (const row of rows) {
+  const legacyIds: number[] = [];
+  let firstLegacyIndex = -1;
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i]!;
     // チェーン導入前の行（hash が空）は検証対象外。最初の非空ハッシュから見る。
     if (row.hash === '') continue;
-    if (row.prev_hash !== previous) return row.id;
-    // 請求書の作成・複製（issue #68）は、請求書 id が batch の中で決まるため id を空にした入力を
-    // `hash_input` に残している。その行は保存された入力をそのまま検算する（entity_id / invoice_id
-    // 列はハッシュの対象外になる）。それ以外の行は従来どおり列から入力を組み直す。
-    const expected = await sha256Hex(
-      row.hash_input ??
-        [
-          previous,
-          owner,
-          row.entity,
-          row.entity_id ?? '',
-          row.invoice_id ?? '',
-          row.action,
-          row.before_json ?? '',
-          row.after_json ?? '',
-          row.at,
-          row.actor ?? '',
-        ].join('\u001f'),
-    );
-    if (expected !== row.hash) return row.id;
+    const state = await checkAuditRow(row, owner, previous);
+    if (state === 'broken') return { brokenId: row.id, legacyIds, firstLegacyIndex };
+    if (state === 'legacy') {
+      legacyIds.push(row.id);
+      if (firstLegacyIndex < 0) firstLegacyIndex = i;
+    }
     previous = row.hash;
   }
-  return null;
+  return { brokenId: null, legacyIds, firstLegacyIndex };
+}
+
+/**
+ * ハッシュ鎖を先頭から検算し、壊れと旧形式を分けて返す。
+ *
+ * 旧形式の行は `hash_input` が id なし入力で、実際の entity_id / invoice_id を含まない。
+ * そのため、その行の ID だけを書き換えても検出できない（VULN-02 の再監査）。
+ * 旧形式があることは `legacyIds` で明示し、「壊れなし」と「安全に検算できる」を分ける。
+ */
+export async function verifyAuditChainDetailed(db: D1Database, owner: number): Promise<AuditVerifyResult> {
+  const { brokenId, legacyIds } = await scanAuditChain(await loadAuditChain(db, owner), owner);
+  return { brokenId, legacyIds };
+}
+
+/** ハッシュ鎖を先頭から検算する。壊れている行の id を返す（壊れていなければ null）。旧形式の有無は `verifyAuditChainDetailed` で見る。 */
+export async function verifyAuditChain(db: D1Database, owner: number): Promise<number | null> {
+  return (await verifyAuditChainDetailed(db, owner)).brokenId;
+}
+
+/**
+ * 旧形式の監査行を、そのままの列内容で新形式へ直す（VULN-02 の残件）。
+ *
+ * 直す対象は、連鎖の途中で壊れていない範囲の旧形式行だけである。壊れた行があれば直さず、
+ * その行の id を返す（壊れた行より後ろは、IDが正しいか分からないため直さない）。
+ *
+ * 旧形式行のハッシュを変えると、その次の行の `prev_hash` も変わらなければならない。
+ * そのため、直す行より後ろの全行について `prev_hash` と `hash` を順に再計算する。
+ * `hash_input` がある行は新しい入力で置き換え、`hash_input` が無い行は列から組み直せる
+ * ので中身（before/after/at/actorやID）は変えず、`prev_hash` と `hash` だけを更新する。
+ *
+ * 同じ所有者の監査リースの中で行う。更新は1つの batch で行うため、途中で失敗したら
+ * 全部巻き戻り、直った行と直っていない行が混ざることはない。
+ *
+ * @returns 直した行数と、壊れた行があればその id。
+ */
+export async function repairLegacyAuditChain(
+  db: D1Database,
+  owner: number,
+): Promise<{ repaired: number; brokenId: number | null }> {
+  return withAuditLease(db, owner, async () => {
+    const rows = await loadAuditChain(db, owner);
+    const scan = await scanAuditChain(rows, owner);
+    if (scan.brokenId != null) return { repaired: 0, brokenId: scan.brokenId };
+    if (scan.firstLegacyIndex < 0) return { repaired: 0, brokenId: null };
+
+    // 旧形式が見つかった行から末尾まで、prev_hash と hash を組み直す。
+    // 直前の非空ハッシュまで戻る（hash が空の行は連鎖に含まれないため）。
+    let prev = '';
+    for (let i = scan.firstLegacyIndex - 1; i >= 0; i -= 1) {
+      if (rows[i]!.hash !== '') { prev = rows[i]!.hash; break; }
+    }
+    // ただし最初の旧形式行より前は壊れていないことが上で確認できている（hash が空の行は飛ばす）。
+    // 組み直す範囲だけを一括で更新する。1行ずつでもよいが、行数が少ない管理用操作なのでまとめる。
+    let repaired = 0;
+    const updates: { id: number; prevHash: string; hash: string; hashInput: string | null }[] = [];
+    for (let i = scan.firstLegacyIndex; i < rows.length; i += 1) {
+      const row = rows[i]!;
+      if (row.hash === '') continue;
+      const withIds = buildHashInput(prev, owner, row.entity, row.entity_id, row.invoice_id, row.action, row.before_json, row.after_json, row.at, row.actor, true);
+      const hash = await sha256Hex(withIds);
+      updates.push({ id: row.id, prevHash: prev, hash, hashInput: row.hash_input != null ? withIds : null });
+      repaired += 1;
+      prev = hash;
+    }
+    // 全行を1つの batch で更新する。途中で失敗したら全部巻き戻るため、直った行と
+    // 直っていない行が混ざって連鎖が壊れることはない。次の修復でやり直せる。
+    const results = await db.batch(
+      updates.map((update) =>
+        db
+          .prepare('UPDATE audit_log SET prev_hash = ?, hash = ?, hash_input = ? WHERE id = ? AND owner_id = ?')
+          .bind(update.prevHash, update.hash, update.hashInput, update.id, owner),
+      ),
+    );
+    if (results.some((result) => (result.meta.changes ?? 0) === 0)) {
+      throw new Error('監査行の修復に失敗しました');
+    }
+    return { repaired, brokenId: null };
+  });
 }
 
 /** D1/SQLite の UNIQUE 制約違反か（エラー文にテーブル名や制約名が入るので、外へは出さない）。 */
@@ -864,6 +1056,7 @@ export async function createInvoice(
           ),
         ]);
         const id = Number(results[0]?.meta.last_row_id);
+        await stampLatestAuditRowWithId(db, owner, id, id, 'create');
         return (await getInvoice(db, owner, id))!;
       } catch (error) {
         // 採番の衝突だけやり直す。他の失敗は batch ごと巻き戻るので、請求書も監査も残らない。
@@ -1055,6 +1248,7 @@ export async function duplicateInvoice(
           ),
         ]);
         const newId = Number(results[0]?.meta.last_row_id);
+        await stampLatestAuditRowWithId(db, owner, newId, newId, 'duplicate');
         return (await getInvoice(db, owner, newId))!;
       } catch (error) {
         if (!isUniqueViolation(error)) throw error;
@@ -1118,6 +1312,84 @@ export async function setInvoiceStatus(
       audit,
     ]);
   });
+}
+
+/**
+ * この所有者の発行済み PDF のキーをすべて集める（孤児検出用）。
+ *
+ * 呼び出し側は KV のキーの一覧と突き合わせて、DBに無いキーを「残ったファイル」として報告する。
+ */
+export async function issuedPdfKeys(db: D1Database, owner: number): Promise<Set<string>> {
+  const rows = await db
+    .prepare("SELECT issued_pdf_key FROM invoices WHERE owner_id = ? AND issued_pdf_key IS NOT NULL AND issued_pdf_key != ''")
+    .bind(owner)
+    .all<{ issued_pdf_key: string }>();
+  return new Set((rows.results ?? []).map((row) => row.issued_pdf_key));
+}
+
+/** 残った発行済み PDF を検出し、必要なら削除する結果。 */
+export interface OrphanPdfSweepResult {
+  /** 検出時に残っていたキーの一覧。 */
+  orphans: string[];
+  /** 列挙自体ができなかった場合のエラー本文。 */
+  error?: string;
+}
+
+/**
+ * KV に残った発行済み PDF（DBの issued_pdf_key に無いもの）を列挙する。
+ *
+ * PDFの `put` が成功したのに発行確定（`markIssued`）が競合で失敗し、削除も失敗したときに残る。
+ * 列挙できなければ何も返さず、`error` を返す（推測で消さない）。
+ * プレフィックスは `issued/<owner>/` に限るので、他の所有者のファイルには触れない。
+ */
+export async function listOrphanPdfs(
+  kv: { list(options?: { prefix?: string; cursor?: string }): Promise<{ keys: { name: string }[]; list_complete: boolean; cursor?: string }> },
+  db: D1Database,
+  owner: number,
+): Promise<OrphanPdfSweepResult> {
+  const prefix = `issued/${owner}/`;
+  const names: string[] = [];
+  try {
+    let cursor: string | undefined;
+    do {
+      const page = await kv.list({ prefix, cursor });
+      names.push(...page.keys.map((key) => key.name));
+      cursor = page.list_complete ? undefined : page.cursor;
+    } while (cursor);
+  } catch (error) {
+    return { orphans: [], error: error instanceof Error ? error.message : String(error) };
+  }
+  const known = await issuedPdfKeys(db, owner);
+  return { orphans: names.filter((name) => !known.has(name)) };
+}
+
+/**
+ * 画面が状態欄で見た残った PDF だけを削除する。
+ *
+ * 渡されたキーのうち、この時点でも DB に無いものだけを消す。途中で発行が
+ * 確定したファイルは DB に登録されるため消えない。
+ */
+export async function deleteOrphanPdfs(
+  kv: { list(options?: { prefix?: string; cursor?: string }): Promise<{ keys: { name: string }[]; list_complete: boolean; cursor?: string }>; delete(key: string): Promise<unknown> },
+  db: D1Database,
+  owner: number,
+  requested: string[],
+): Promise<OrphanPdfSweepResult & { deleted: string[] }> {
+  const sweep = await listOrphanPdfs(kv, db, owner);
+  if (sweep.error) return { orphans: [], deleted: [], error: '一覧を取得できませんでした' };
+  const allowed = new Set(sweep.orphans);
+  const deleted: string[] = [];
+  for (const key of requested) {
+    if (!allowed.has(key)) continue;
+    try {
+      await kv.delete(key);
+      deleted.push(key);
+    } catch {
+      // 消せなかった分は残す。次回の検出でもう一度分かる。
+    }
+  }
+  const after = await listOrphanPdfs(kv, db, owner);
+  return { orphans: after.orphans, deleted };
 }
 
 /** バイト列の SHA-256（16進）。発行した PDF の同一性に使う（issue #12）。 */

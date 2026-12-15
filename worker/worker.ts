@@ -519,6 +519,59 @@ app.get('/api/audit/export', async (c) => {
   });
 });
 
+/**
+ * 監査ログの状態と、残った発行済み PDF の一覧（管理者のみ）。
+ *
+ * - 監査: 壊れた行があれば `brokenId`、旧形式の行があれば `legacyIds` を返す。
+ *   旧形式は壊れではないが、IDの書き換えを検出できない弱さがあるため名前を出して知らせる。
+ * - PDF: DBに無い KV キーを `orphanPdfs` として返す。列挙できなければ `orphanPdfError` を返す。
+ */
+app.get('/api/system/health', async (c) => {
+  const admin = await requireAdmin(c);
+  if (!admin) return c.json({ error: '管理者のみ操作できます' }, 403);
+  const audit = await repo.verifyAuditChainDetailed(c.env.DB, admin.id);
+  const sweep = await repo.listOrphanPdfs(c.env.ASSETS_KV, c.env.DB, admin.id);
+  return c.json({
+    audit: {
+      supported: true,
+      brokenId: audit.brokenId,
+      legacyIds: audit.legacyIds,
+    },
+    orphanPdfs: sweep.orphans,
+    ...(sweep.error ? { orphanPdfError: sweep.error } : {}),
+  });
+});
+
+/** 旧形式の監査行を新形式へ直す（管理者のみ）。壊れた行があるときは直さず、その行を返す。 */
+app.post('/api/audit/repair', async (c) => {
+  const admin = await requireAdmin(c);
+  if (!admin) return c.json({ error: '管理者のみ操作できます' }, 403);
+  try {
+    const result = await repo.repairLegacyAuditChain(c.env.DB, admin.id);
+    const audit = await repo.verifyAuditChainDetailed(c.env.DB, admin.id);
+    return c.json({ repaired: result.repaired, brokenId: result.brokenId, audit });
+  } catch (error) {
+    if (error instanceof repo.AuditLeaseBusyError) {
+      return c.json({ error: '他の更新と重なりました。少し待ってからもう一度お試しください。' }, 409);
+    }
+    throw error;
+  }
+});
+
+/**
+ * 残った発行済み PDF を削除する（管理者のみ）。
+ *
+ * 画面が状態欄で見たキーだけを渡す。渡されたキーのうち、DBに無いものだけを消す。
+ * キーを渡さない呼び出しは受け付けない（画面のボタンは必ずキーと一緒に呼ぶ）。
+ */
+app.post('/api/orphan-pdfs/cleanup', async (c) => {
+  const admin = await requireAdmin(c);
+  if (!admin) return c.json({ error: '管理者のみ操作できます' }, 403);
+  const body = await readJson(c).catch(() => ({}) as Record<string, unknown>);
+  const requested = Array.isArray(body.keys) ? body.keys.filter((k): k is string => typeof k === 'string') : [];
+  return c.json(await repo.deleteOrphanPdfs(c.env.ASSETS_KV, c.env.DB, admin.id, requested));
+});
+
 app.get('/api/account', async (c) => {
   const id = await accountUserId(c);
   if (!id) return c.json({ error: 'ログインが必要です' }, 401);

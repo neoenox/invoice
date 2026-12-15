@@ -50,6 +50,7 @@ CREATE TABLE IF NOT EXISTS invoices (
   note TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
+  revision INTEGER NOT NULL DEFAULT 1,
   issued_at TEXT,
   issued_by TEXT,
   issued_hash TEXT,
@@ -99,6 +100,9 @@ function addMissingColumns(db: DatabaseSync): void {
     db.exec("ALTER TABLE items ADD COLUMN tax_category TEXT NOT NULL DEFAULT ''");
   }
   const invoiceColumns = db.prepare('PRAGMA table_info(invoices)').all() as { name: string }[];
+  if (!invoiceColumns.some((entry) => entry.name === 'revision')) {
+    db.exec('ALTER TABLE invoices ADD COLUMN revision INTEGER NOT NULL DEFAULT 1');
+  }
   if (!invoiceColumns.some((entry) => entry.name === 'issued_at')) {
     db.exec('ALTER TABLE invoices ADD COLUMN issued_at TEXT');
   }

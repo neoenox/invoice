@@ -7,7 +7,7 @@ import type { Context } from 'hono';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Env } from '../worker/env';
 import { sessionCookie } from '../worker/gate';
-import { verifyAuditChain } from '../worker/repo';
+import { verifyAuditChain, verifyAuditChainDetailed } from '../worker/repo';
 import { createFirstAdmin, createUser } from '../worker/users';
 import { app } from '../worker/worker';
 
@@ -175,6 +175,46 @@ describe('ハッシュ鎖', () => {
     db.prepare("UPDATE audit_log SET action = 'tampered' WHERE id = ?").run(first.id);
 
     expect(await verifyAuditChain(database, adminId)).toBe(first.id);
+  });
+
+  it('entity_id / invoice_id の書き換えも検出する（VULN-02）', async () => {
+    const invoice = (await (await request('/api/invoices', adminCookie, { method: 'POST' })).json()) as { id: number };
+    expect(await verifyAuditChain(database, adminId)).toBeNull();
+
+    const row = db
+      .prepare("SELECT id FROM audit_log WHERE action = 'create' ORDER BY id DESC LIMIT 1")
+      .get() as unknown as { id: number };
+    const fakeId = invoice.id + 9999;
+    db.prepare('UPDATE audit_log SET entity_id = ?, invoice_id = ? WHERE id = ?').run(fakeId, fakeId, row.id);
+
+    expect(await verifyAuditChain(database, adminId)).toBe(row.id);
+  });
+
+  it('新形式の行は旧形式として報告しない', async () => {
+    await request('/api/invoices', adminCookie, { method: 'POST' });
+    const result = await verifyAuditChainDetailed(database, adminId);
+    expect(result.brokenId).toBeNull();
+    expect(result.legacyIds).toEqual([]);
+  });
+
+  it('旧形式の行は legacyIds に明示し、壊れとして報告しない（ID改ざんは検出できない弱さ）', async () => {
+    const invoice = (await (await request('/api/invoices', adminCookie, { method: 'POST' })).json()) as { id: number };
+    // スタンプ前の旧形式を再現する: hash_input と hash を id なし入力に戻す。
+    // prev_hash は前の行の hash なので、連鎖を壊さずに旧形式だけを作れる。
+    const row = db
+      .prepare("SELECT id, prev_hash, at, actor, before_json, after_json FROM audit_log WHERE action = 'create' ORDER BY id DESC LIMIT 1")
+      .get() as unknown as { id: number; prev_hash: string; at: string; actor: string | null; before_json: string | null; after_json: string | null };
+    const parts = [row.prev_hash, String(adminId), 'invoice', '', '', 'create', row.before_json ?? '', row.after_json ?? '', row.at, row.actor ?? ''];
+    const legacyInput = parts.join('\u001f');
+    // node の crypto で同じ入力のハッシュを作る。
+    const { createHash } = await import('node:crypto');
+    const legacyHash = createHash('sha256').update(legacyInput).digest('hex');
+    db.prepare('UPDATE audit_log SET hash = ?, hash_input = ? WHERE id = ?').run(legacyHash, legacyInput, row.id);
+
+    const result = await verifyAuditChainDetailed(database, adminId);
+    expect(result.brokenId).toBeNull();
+    expect(result.legacyIds).toContain(row.id);
+    expect(invoice.id).toBeGreaterThan(0);
   });
 });
 

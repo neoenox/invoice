@@ -76,7 +76,7 @@ export function InvoiceEditorPage({ id }: { id: number }) {
   const skipSave = useRef(true);
   const draftRef = useRef<Draft | null>(null);
   draftRef.current = draft;
-  /** サーバーが返した最新の revision（楽観ロック用。未対応のローカル版では null のまま）。 */
+  /** サーバーが返した最新の revision（楽観ロック用）。 */
   const revisionRef = useRef<number | null>(null);
   /** 自動保存を1本ずつ直列に流す（古い内容が新しい内容を上書きするのを防ぐ）。 */
   const saveQueue = useRef<Promise<unknown>>(Promise.resolve());

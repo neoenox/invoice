@@ -82,6 +82,21 @@ interface UserList {
   users: AppUser[];
 }
 
+/** 監査ログの状態（管理者のみ）。壊れた行と旧形式の行を分けて知らせる。 */
+export interface AuditHealth {
+  supported: boolean;
+  brokenId?: number | null;
+  legacyIds?: number[];
+  detail?: string;
+}
+
+/** システムの状態（監査と残った PDF）。ローカル版では監査は未対応。 */
+export interface SystemHealth {
+  audit: AuditHealth;
+  orphanPdfs: string[];
+  orphanPdfError?: string;
+}
+
 /** 監査ログの1行（管理者のみ取得できる）。 */
 export interface AuditEntry {
   id: number;
@@ -133,6 +148,18 @@ export const api = {
       body: JSON.stringify({ role: role ?? 'user' }),
     }),
 
+  getSystemHealth: () => request<SystemHealth>('/api/system/health'),
+  repairAudit: () =>
+    request<{ repaired: number; brokenId: number | null; audit: { brokenId: number | null; legacyIds: number[] } }>(
+      '/api/audit/repair',
+      { method: 'POST' },
+    ),
+  cleanupOrphanPdfs: (keys: string[]) =>
+    request<{ orphans: string[]; deleted: string[] }>('/api/orphan-pdfs/cleanup', {
+      method: 'POST',
+      body: JSON.stringify({ keys }),
+    }),
+
   listAudit: (query = '', entity = '') => {
     const params = new URLSearchParams();
     if (query) params.set('q', query);
@@ -173,7 +200,7 @@ export const api = {
   saveInvoice: (id: number, body: InvoiceInput, revision?: number | null) =>
     request<Invoice>(`/api/invoices/${id}`, {
       method: 'PUT',
-      // ローカル版（revision を返さない）には余計なフィールドを送らない。
+      // revision があるときだけ送る（旧クライアント互換）。
       body: JSON.stringify(revision == null ? body : { ...body, revision }),
     }),
   duplicateInvoice: (id: number) =>

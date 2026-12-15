@@ -68,7 +68,7 @@ export interface Invoice extends InvoiceInput {
   created_at: string;
   updated_at: string;
   totals: Totals;
-  /** 楽観ロック用。ローカル版（server/repo.ts）は返さないため任意。 */
+  /** 楽観ロック用（Worker版・ローカル版の両方が返す）。 */
   revision?: number;
   /** 発行時のスナップショット（issue #12）。未発行なら null/未定義。 */
   issued_at?: string | null;

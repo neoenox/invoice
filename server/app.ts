@@ -37,12 +37,15 @@ import {
   getInvoice,
   INVOICE_PAGE_SIZE,
   getSettings,
+  InvoiceConflictError,
   InvoiceLockedError,
   listCustomers,
   listInvoices,
   listItems,
   markIssuedLocal,
   saveInvoice,
+  scanOrphanPdfs,
+  deleteOrphanPdf,
   updateCustomer,
   updateItem,
   updateSettings,
@@ -294,9 +297,23 @@ export function createApp(dataDir: string): AppContext {
     if (!getInvoice(db, id)) return res.status(404).json({ error: '請求書が見つかりません' });
     const input = normalizeInvoice(req.body);
     if (!input.number) return res.status(400).json({ error: '請求書番号を入力してください' });
+    // revision は「未指定（旧クライアント）」のときだけなしとして扱う。null・文字列・小数など
+    // 型が違う値は未指定とみなさず、0 を渡して競合（409）にする。`int()` は文字列や小数も
+    // 切り捨ててしまうため、整数以外はここで弾く（VULN-01 の再監査）。
+    const raw = (req.body ?? {}) as { revision?: unknown };
+    let expectedRevision: number | null = null;
+    if ('revision' in raw && raw.revision !== undefined) {
+      expectedRevision =
+        typeof raw.revision === 'number' && Number.isInteger(raw.revision) && raw.revision >= 1
+          ? raw.revision
+          : 0;
+    }
     try {
-      res.json(saveInvoice(db, id, input));
+      res.json(saveInvoice(db, id, input, expectedRevision));
     } catch (error) {
+      if (error instanceof InvoiceConflictError) {
+        return res.status(409).json({ error: error.message });
+      }
       if (error instanceof InvoiceLockedError) {
         return res.status(409).json({ error: error.message });
       }
@@ -358,12 +375,56 @@ export function createApp(dataDir: string): AppContext {
     const file = path.join(dataDir, key);
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, pdf);
-    markIssuedLocal(db, id, { hash, key });
+    try {
+      // 描画前に読んだ revision を渡す。描画中に更新されていたら発行しない（VULN-01）。
+      // 通常発行は「下書きのときだけ」を条件にし、同じ下書きの二重発行を片方だけにする。
+      markIssuedLocal(db, id, { hash, key }, invoice.revision ?? 1, {
+        requireDraft: invoice.status !== 'issued' && !reissue,
+        // 発行済みの再発行は、描画前に読んだ issued_hash から変わっていないことも条件にする。
+        expectedIssuedHash: invoice.status === 'issued' ? (invoice.issued_hash ?? null) : undefined,
+      });
+    } catch (error) {
+      // 発行できなかった PDF は残さない（孤児ファイルを回収する）。
+      // 削除も失敗したら、次に来た発行が残してしまったファイルに気づけるようログに残す。
+      try {
+        fs.rmSync(file, { force: true });
+      } catch (cleanupError) {
+        console.error(`発行できなかった PDF を削除できませんでした: ${file}`, cleanupError);
+      }
+      if (error instanceof InvoiceConflictError) {
+        return res.status(409).json({ error: '請求書が更新されました。再読み込みしてから発行してください。' });
+      }
+      throw error;
+    }
     return sendPdf(res, pdf, invoice.number, invoice.customer.name);
   });
 
   // ローカル版は単一ユーザー・認証なし。React 側は認証ありの画面構成なので、
   // 常に「ログイン済みの管理者」として返す（ブラウザからそのまま使えるように）。
+  // ローカル版の状態確認（管理画面の「監査ログの状態」から使う）。
+  // ローカル版には監査ログがないため、残った PDF だけを報告する。削除は DELETE ではなく
+  // 明示的に POST /api/orphan-pdfs/cleanup を呼んだときだけ行う。
+  app.get('/api/system/health', (_req, res) => {
+    const scan = scanOrphanPdfs(dataDir, db);
+    res.json({
+      orphanPdfs: scan.orphans,
+      ...(scan.error ? { orphanPdfError: scan.error } : {}),
+      audit: { supported: false, detail: 'ローカル版には監査ログがありません' },
+    });
+  });
+
+  app.post('/api/orphan-pdfs/cleanup', (req, res) => {
+    const body = (req.body ?? {}) as { keys?: unknown };
+    const keys = Array.isArray(body.keys) ? body.keys.filter((k): k is string => typeof k === 'string') : [];
+    if (!keys.length) return res.json({ orphans: scanOrphanPdfs(dataDir, db).orphans, deleted: [] });
+    const deleted: string[] = [];
+    for (const key of keys) {
+      if (deleteOrphanPdf(dataDir, db, key)) deleted.push(key);
+    }
+    const after = scanOrphanPdfs(dataDir, db);
+    res.json({ orphans: after.orphans, deleted });
+  });
+
   app.get('/api/auth/status', (_req, res) => {
     res.json({ hasUser: true, signedIn: true, email: 'local@localhost', role: 'admin', status: 'active' });
   });
@@ -375,6 +436,26 @@ export function createApp(dataDir: string): AppContext {
   });
   app.post('/api/account/password', (_req, res) => {
     res.status(400).json({ error: 'ローカル版ではパスワード認証を使いません' });
+  });
+  // ローカル版は認証なしの単一ユーザーとして扱うため、管理者向け画面（AuditSection を含む）が
+  // 出るようにする。なければ /api/users が 404 になり isAdmin が立たず、状態欄に届かない。
+  app.get('/api/users', (_req, res) => {
+    res.json({
+      me: 0,
+      isAdmin: true,
+      users: [
+        {
+          id: 0,
+          email: 'local@localhost',
+          created_at: new Date().toISOString(),
+          role: 'admin',
+          status: 'active',
+        },
+      ],
+    });
+  });
+  app.get('/api/audit', (_req, res) => {
+    res.json({ rows: [] });
   });
 
   const distDir = path.resolve('dist');

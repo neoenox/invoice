@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { api, type AuditEntry } from '../api';
+import { api, type AuditEntry, type SystemHealth } from '../api';
 
 const ENTITY_LABELS: Record<string, string> = {
   invoice: '請求書',
@@ -42,6 +42,10 @@ export function AuditSection() {
   const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [health, setHealth] = useState<SystemHealth | null>(null);
+  const [healthError, setHealthError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState('');
 
   const load = useCallback(async (search: string) => {
     setLoading(true);
@@ -56,9 +60,56 @@ export function AuditSection() {
     }
   }, []);
 
+  const loadHealth = useCallback(async () => {
+    try {
+      setHealth(await api.getSystemHealth());
+    } catch {
+      // ローカル版など未対応の環境では、状態欄を出さずに履歴だけを見せる。
+      setHealth(null);
+    }
+  }, []);
+
   useEffect(() => {
     void load('');
-  }, [load]);
+    void loadHealth();
+  }, [load, loadHealth]);
+
+  const repair = useCallback(async () => {
+    setBusy(true);
+    setMessage('');
+    setHealthError('');
+    try {
+      const result = await api.repairAudit();
+      if (result.brokenId != null) {
+        setHealthError(`壊れた監査行（${result.brokenId}）があるため直せませんでした。`);
+      } else if ((result.audit.legacyIds ?? []).length) {
+        setHealthError('直せなかった旧形式の行が残っています。');
+      } else {
+        setMessage(result.repaired ? `${result.repaired}行を直しました。` : '直す行はありませんでした。');
+      }
+      await loadHealth();
+    } catch (cause) {
+      setHealthError((cause as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }, [loadHealth]);
+
+  const cleanupPdfs = useCallback(async () => {
+    setBusy(true);
+    setMessage('');
+    setHealthError('');
+    try {
+      // 状態欄で見たキーだけを渡す。渡さない呼び出しはサーバー側で受け付けない。
+      const result = await api.cleanupOrphanPdfs(health?.orphanPdfs ?? []);
+      setMessage(result.deleted.length ? `${result.deleted.length}件を削除しました。` : '削除するファイルはありませんでした。');
+      await loadHealth();
+    } catch (cause) {
+      setHealthError((cause as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }, [loadHealth]);
 
   const csvHref = `/api/audit/export${query ? `?q=${encodeURIComponent(query)}` : ''}`;
 
@@ -88,6 +139,39 @@ export function AuditSection() {
           CSV
         </a>
       </form>
+
+      {health ? (
+      <div>
+          {health.audit.supported ? (
+            health.audit.brokenId != null ? (
+              <p className="error">監査ログに壊れた行があります（行 {health.audit.brokenId}）。直す前に管理者に確認してください。</p>
+            ) : (health.audit.legacyIds ?? []).length ? (
+              <p className="hint">
+                旧形式の監査行が {(health.audit.legacyIds ?? []).length} 件あります。この行は対象IDの書き換えを検出できません。
+                <button type="button" className="btn" onClick={() => void repair()} disabled={busy}>
+                  旧形式を直す
+                </button>
+              </p>
+            ) : (
+              <p className="hint">監査ログの状態: 問題ありません。</p>
+            )
+          ) : (
+            <p className="hint">監査ログの状態: {health.audit.detail ?? 'この環境では利用できません。'}</p>
+          )}
+          {health.orphanPdfError ? (
+            <p className="hint">残ったPDFを確認できませんでした: {health.orphanPdfError}</p>
+          ) : health.orphanPdfs.length ? (
+            <p className="hint">
+              使われていない発行済みPDFが {health.orphanPdfs.length} 件残っています。
+              <button type="button" className="btn" onClick={() => void cleanupPdfs()} disabled={busy}>
+                残ったファイルを削除
+              </button>
+            </p>
+          ) : null}
+          {healthError ? <p className="error">{healthError}</p> : null}
+          {message ? <p className="ok">{message}</p> : null}
+        </div>
+      ) : null}
 
       {error ? <p className="error">{error}</p> : null}
       {rows.length ? (

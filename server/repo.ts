@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { computeTotals, lineAmount, monthEnd, nextInvoiceNumber, todayISO } from '../shared/calc';
 import type {
@@ -21,6 +23,7 @@ interface InvoiceRow {
   note: string;
   created_at: string;
   updated_at: string;
+  revision: number;
   issued_at: string | null;
   issued_by: string | null;
   issued_hash: string | null;
@@ -197,6 +200,7 @@ function toInvoice(row: InvoiceRow, lines: InvoiceLine[]): Invoice {
     lines,
     created_at: row.created_at,
     updated_at: row.updated_at,
+    revision: row.revision ?? 1,
     issued_at: row.issued_at ?? null,
     issued_by: row.issued_by ?? null,
     issued_hash: row.issued_hash ?? null,
@@ -245,6 +249,14 @@ export class InvoiceLockedError extends Error {
   }
 }
 
+/** 描画前に読んだ revision と DB の revision が食い違ったときのエラー（VULN-01）。 */
+export class InvoiceConflictError extends Error {
+  constructor() {
+    super('他の場所で更新されています。画面を再読み込みしてください。');
+    this.name = 'InvoiceConflictError';
+  }
+}
+
 /** 発行済みの no-op 判定に使う内容（status は含めない）。 */
 function invoiceContent(value: Invoice | InvoiceInput): string {
   return JSON.stringify([
@@ -272,29 +284,47 @@ function invoiceContent(value: Invoice | InvoiceInput): string {
   ]);
 }
 
-export function saveInvoice(db: DatabaseSync, id: number, input: InvoiceInput): Invoice {
+export function saveInvoice(
+  db: DatabaseSync,
+  id: number,
+  input: InvoiceInput,
+  expectedRevision?: number | null,
+): Invoice {
   const before = getInvoice(db, id);
+  // revision の判定は発行済みロックより先に行う（Worker版 `saveInvoice` と同じ順序）。
+  // 画面が読んだ版とDBが食い違えば、古い内容で上書きしない。
+  if (before && expectedRevision != null && (before.revision ?? 1) !== expectedRevision) {
+    throw new InvoiceConflictError();
+  }
   // 発行済みは内容を変えられない（同一内容の保存は PDF 後の自動保存として通す）。
   // status はクライアントの値を保存しない（発行は PDF エンドポイントだけが行う）。
   if (before?.status === 'issued') {
     if (invoiceContent(before) !== invoiceContent(input)) throw new InvoiceLockedError();
     return before;
   }
+  // ここで読んだ revision がこの保存の土台。expectedRevision 未送信（旧クライアント）なら読んだ版を使う。
+  const expected = expectedRevision ?? before?.revision ?? 1;
   const now = new Date().toISOString();
   db.exec('BEGIN');
   try {
-    db.prepare(
-      `UPDATE invoices SET number = ?, issue_date = ?, due_date = ?, customer_json = ?, note = ?, updated_at = ?
-       WHERE id = ?`,
-    ).run(
-      input.number,
-      input.issue_date,
-      input.due_date,
-      JSON.stringify(input.customer),
-      input.note,
-      now,
-      id,
-    );
+    const updated = db
+      .prepare(
+        `UPDATE invoices SET number = ?, issue_date = ?, due_date = ?, customer_json = ?, note = ?, updated_at = ?,
+                revision = revision + 1
+         WHERE id = ? AND revision = ? AND status = 'draft'`,
+      )
+      .run(
+        input.number,
+        input.issue_date,
+        input.due_date,
+        JSON.stringify(input.customer),
+        input.note,
+        now,
+        id,
+        expected,
+      );
+    // 描画・別保存と競合した場合は、明細の削除も行わずに巻き戻す（VULN-01）。
+    if (updated.changes === 0) throw new InvoiceConflictError();
 
     db.prepare('DELETE FROM invoice_lines WHERE invoice_id = ?').run(id);
     const insert = db.prepare(
@@ -392,13 +422,124 @@ export interface IssuedSnapshot {
   actor?: string | null;
 }
 
-/** 発行済みにし、発行時点の PDF ハッシュ・保存キー・日時を残す（issue #95）。 */
-export function markIssuedLocal(db: DatabaseSync, id: number, snapshot: IssuedSnapshot): void {
+/**
+ * 発行済みにし、発行時点の PDF ハッシュ・保存キー・日時を残す（issue #95）。
+ *
+ * `expectedRevision`（描画前に読んだ revision）が DB と食い違えば、描画中に内容が変わった
+ * ということなので発行しない（VULN-01）。`requireDraft` のときは下書きのときだけ発行する。
+ *
+ * 再発行では `expectedIssuedHash`（描画前に読んだ issued_hash）も条件にする（Worker版と同じ）。
+これが無いと、発行済みのまま revision が変わらない（saveInvoice は発行済みを通さない）ため、
+2つの再発行が同じrevision を通って両方成功し、片方の PDF が捨てられる。
+ */
+export function markIssuedLocal(
+  db: DatabaseSync,
+  id: number,
+  snapshot: IssuedSnapshot,
+  expectedRevision?: number | null,
+  options: { requireDraft?: boolean; expectedIssuedHash?: string | null } = {},
+): void {
+  const before = getInvoice(db, id);
+  const expected = expectedRevision ?? before?.revision ?? 1;
   const at = new Date().toISOString();
-  db.prepare(
-    `UPDATE invoices SET status = 'issued', issued_at = ?, issued_by = ?, issued_hash = ?, issued_pdf_key = ?, updated_at = ?
-     WHERE id = ?`,
-  ).run(at, snapshot.actor ?? null, snapshot.hash, snapshot.key, at, id);
+  // revision 未指定・null のときも、読み直した版を条件にする。条件なし UPDATE はしない。
+  const requireDraft = options.requireDraft !== false;
+  const hashGuard =
+    options.expectedIssuedHash === undefined
+      ? ''
+      : options.expectedIssuedHash === null
+        ? ' AND issued_hash IS NULL'
+        : ' AND issued_hash = ?';
+  const params: (string | number | null)[] = [at, snapshot.actor ?? null, snapshot.hash, snapshot.key, at, id, expected];
+  if (hashGuard.endsWith('?')) params.push(options.expectedIssuedHash as string);
+  const result = db
+    .prepare(
+      `UPDATE invoices SET status = 'issued', issued_at = ?, issued_by = ?, issued_hash = ?, issued_pdf_key = ?, updated_at = ?
+       WHERE id = ? AND revision = ?${requireDraft ? " AND status = 'draft'" : ''}${hashGuard}`,
+    )
+    .run(...params);
+  if (result.changes === 0) throw new InvoiceConflictError();
+}
+
+/**
+ * DB の issued_pdf_key にあるファイルを集める（孤児検出用）。
+ */
+export function issuedPdfKeysLocal(db: DatabaseSync): Set<string> {
+  const rows = db
+    .prepare("SELECT issued_pdf_key FROM invoices WHERE issued_pdf_key IS NOT NULL AND issued_pdf_key != ''")
+    .all() as { issued_pdf_key: string }[];
+  return new Set(rows.map((row) => row.issued_pdf_key));
+}
+
+/** 残った発行済み PDF を検出する結果。 */
+export interface OrphanPdfScanResult {
+  /** 検出時に残っていた相対キー（`issued/<id>/<hash>.pdf`）の一覧。 */
+  orphans: string[];
+  /** 列挙自体ができなかった場合のエラー本文。 */
+  error?: string;
+}
+
+/**
+ * `dataDir/issued` 配下を走査し、DBの issued_pdf_key に無い PDF を「残ったファイル」として返す。
+ * PDFを書いたのに発行確定が競合で失敗し、削除も失敗したときに残る。
+ * 列挙できなければ何も返さず（削除もしない）、`error` を返す。
+ */
+export function scanOrphanPdfs(dataDir: string, db: DatabaseSync): OrphanPdfScanResult {
+  const base = path.join(dataDir, 'issued');
+  if (!fs.existsSync(base)) return { orphans: [] };
+  const orphans: string[] = [];
+  try {
+    const known = issuedPdfKeysLocal(db);
+    const stack: string[] = [base];
+    while (stack.length) {
+      const dir = stack.pop()!;
+      const entries = fs.readdirSync(dir);
+      for (const name of entries) {
+        const full = path.join(dir, name);
+        const stat = fs.lstatSync(full);
+        if (stat.isSymbolicLink()) continue; // リンク先は辿らない
+        if (stat.isDirectory()) {
+          stack.push(full);
+        } else if (name.endsWith('.pdf')) {
+          const rel = path.relative(dataDir, full).split(path.sep).join('/');
+          if (!known.has(rel)) orphans.push(rel);
+        }
+      }
+    }
+  } catch (error) {
+    return { orphans: [], error: error instanceof Error ? error.message : String(error) };
+  }
+  orphans.sort();
+  return { orphans };
+}
+
+/**
+ * 残った PDF を1件削除する。DBに登録されているキーは消さない。
+ * `dataDir` の外を指定されたら消さずに false を返す。
+ */
+export function normalizePdfKey(key: string): string | null {
+  // 空要素や '.' は落とし、`..` は弾く。これで `issued/1//keep.pdf` のような
+  // 表記揺れが登録済みキーの照合を外れない。
+  const parts = key.split('/').filter((part) => part !== '' && part !== '.');
+  if (!parts.length || parts.includes('..')) return null;
+  return parts.join('/');
+}
+
+export function deleteOrphanPdf(dataDir: string, db: DatabaseSync, key: string): boolean {
+  const normalizedKey = normalizePdfKey(key);
+  if (!normalizedKey || !normalizedKey.startsWith('issued/')) return false;
+  // DB側の登録キーも正規化してから比べる（登録側に表記揺れがあっても同値として扱う）。
+  const known = new Set([...issuedPdfKeysLocal(db)].map(normalizePdfKey).filter((k): k is string => k != null));
+  if (known.has(normalizedKey)) return false;
+  const full = path.resolve(dataDir, normalizedKey.split('/').join(path.sep));
+  const base = path.resolve(dataDir, 'issued');
+  if (!full.startsWith(base + path.sep)) return false;
+  try {
+    fs.rmSync(full, { force: true });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** 一覧の1ページ分（issue #112）。worker の `listInvoices` と同じ形。 */
