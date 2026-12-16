@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Invoice, InvoiceInput } from '../shared/types';
 import type { Env } from '../worker/env';
 import { sessionCookie } from '../worker/gate';
-import { InvoiceConflictError, InvoiceLockedError, getInvoice, markIssued, saveInvoice, verifyAuditChain } from '../worker/repo';
+import { AuditLeaseLostError, InvoiceConflictError, InvoiceLockedError, getInvoice, markIssued, saveInvoice, verifyAuditChain, withAuditLease } from '../worker/repo';
 import { createFirstAdmin } from '../worker/users';
 import { app } from '../worker/worker';
 
@@ -372,6 +372,36 @@ describe('監査ログの鎖（issue #42）', () => {
     await saveInvoice(database, owner, invoice.id, invoiceInput(invoice, { note: '解放' }), null, invoice.revision ?? 1);
     const leases = db.prepare('SELECT COUNT(*) AS c FROM audit_lease').get() as { c: number };
     expect(leases.c).toBe(0);
+  });
+
+  it('リースの期限が切れて別の操作が取ったら、古い操作は書き込まずに中断する', async () => {
+    const invoice = await createDraft();
+    let releaseFirst!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    let entered!: () => void;
+    const firstEntered = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+
+    const first = withAuditLease(database, owner, async (leased) => {
+      entered();
+      await gate;
+      await leased.batch([
+        leased.prepare('UPDATE invoices SET note = ? WHERE id = ? AND owner_id = ?').bind('古い操作', invoice.id, owner),
+      ]);
+    });
+    await firstEntered;
+
+    // 操作が TTL を超えた状況を作り、別の操作がリースを取り直す。
+    db.prepare('UPDATE audit_lease SET expires_at = 0 WHERE owner_id = ?').run(owner);
+    const second = await withAuditLease(database, owner, async () => '新しい操作');
+    expect(second).toBe('新しい操作');
+
+    releaseFirst();
+    await expect(first).rejects.toBeInstanceOf(AuditLeaseLostError);
+    expect((await stored(invoice.id)).note).toBe(invoice.note);
   });
 
   it('hash が空のチェーン導入前の行があっても検証できる', async () => {

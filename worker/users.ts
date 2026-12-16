@@ -239,7 +239,7 @@ export async function purgeUser(
   actor?: number | null,
 ): Promise<(UserDataCounts & { assetsFailed: string[] }) | null> {
   if ((await userCount(db)) <= 1) return null;
-  return withAuditLease(db, actor ?? id, async () => {
+  return withAuditLease(db, actor ?? id, async (db) => {
     const counts = await userDataCounts(db, id);
     // 監査の「誰が」は操作した管理者（削除対象の行は消えるので、後から引けない）。
     const operatorEmail = actor ? (await userById(db, actor))?.email ?? null : null;

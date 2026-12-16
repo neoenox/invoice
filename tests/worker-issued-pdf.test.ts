@@ -317,6 +317,48 @@ describe('発行時のスナップショット', () => {
     expect(new TextDecoder().decode(store.get(key)!)).toBe('%PDF-issued');
   });
 
+  it('孤児削除の途中でリースを奪われたら、KV を消さずに止まる', async () => {
+    const invoice = await readyInvoice();
+    const ownerId = Number((db.prepare('SELECT id FROM users LIMIT 1').get() as { id: number }).id);
+    const key = `issued/${ownerId}/${invoice.id}/${'d'.repeat(64)}.pdf`;
+    // 90日ルールでは最終発行から90日以上経ったものしか削除できないため、古い発行日にする。
+    db.prepare('UPDATE invoices SET issued_at = ? WHERE id = ?').run('2020-01-01T00:00:00.000Z', invoice.id);
+    store.set(key, new TextEncoder().encode('%PDF-stale'));
+    let listed = false;
+    const deleted: string[] = [];
+
+    await expect(
+      repo.deleteOrphanPdfs(
+        {
+          list: async () => {
+            if (!listed) {
+              listed = true;
+              // 一覧の後に TTL 切れで別の操作がリースを取った状況を作る。
+              db.prepare("UPDATE audit_lease SET token = 'stolen', expires_at = ? WHERE owner_id = ?").run(
+                Date.now() + 10_000,
+                ownerId,
+              );
+            }
+            return {
+              keys: [...store.keys()].filter((name) => name.startsWith(`issued/${ownerId}/`)).map((name) => ({ name })),
+              list_complete: true,
+            };
+          },
+          delete: async (name: string) => {
+            deleted.push(name);
+            store.delete(name);
+          },
+        },
+        database,
+        ownerId,
+        [key],
+      ),
+    ).rejects.toBeInstanceOf(repo.AuditLeaseLostError);
+
+    expect(deleted).toEqual([]);
+    expect(store.has(key)).toBe(true);
+  });
+
   it('登録に失敗したら、リースの中で置いたPDFを消す（P1-02）', async () => {
     const invoice = await readyInvoice();
     const ownerId = Number((db.prepare('SELECT id FROM users LIMIT 1').get() as { id: number }).id);

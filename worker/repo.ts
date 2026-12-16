@@ -102,7 +102,7 @@ export async function updateSettings(
   patch: Partial<Settings>,
   actor?: string | null,
 ): Promise<Settings> {
-  return withAuditLease(db, owner, async () => {
+  return withAuditLease(db, owner, async (db) => {
     const before = await getSettings(db, owner);
     // 監査に残す「変更後」は、下の UPDATE（未指定は COALESCE で据え置き）と同じ結果になるように組む。
     const after: Settings = {
@@ -182,7 +182,7 @@ export async function createCustomer(
   input: CustomerSnapshot,
   actor?: string | null,
 ): Promise<Customer> {
-  return withAuditLease(db, owner, async () => {
+  return withAuditLease(db, owner, async (db) => {
     const results = await db.batch([
       db
         .prepare(
@@ -228,7 +228,7 @@ export async function updateCustomer(
   patch: Partial<Customer>,
   actor?: string | null,
 ): Promise<Customer | null> {
-  return withAuditLease(db, owner, async () => {
+  return withAuditLease(db, owner, async (db) => {
     const before = await db
       .prepare('SELECT * FROM customers WHERE id = ? AND owner_id = ?')
       .bind(id, owner)
@@ -292,7 +292,7 @@ export async function createItem(
   input: Omit<Item, 'id' | 'is_archived' | 'created_at'>,
   actor?: string | null,
 ): Promise<Item> {
-  return withAuditLease(db, owner, async () => {
+  return withAuditLease(db, owner, async (db) => {
     const results = await db.batch([
       db
         .prepare(
@@ -336,7 +336,7 @@ export async function updateItem(
   patch: Partial<Item>,
   actor?: string | null,
 ): Promise<Item | null> {
-  return withAuditLease(db, owner, async () => {
+  return withAuditLease(db, owner, async (db) => {
     const before = await db.prepare('SELECT * FROM items WHERE id = ? AND owner_id = ?').bind(id, owner).first<Item>();
     if (!before) return null;
     // 税率は「未指定なら現状維持」。下の CASE と同じ判定で「変更後」を組む。
@@ -751,6 +751,27 @@ export class AuditLeaseBusyError extends Error {
   }
 }
 
+/** リースの期限が切れて別の操作に取られたとき（HTTP では 409）。 */
+export class AuditLeaseLostError extends AuditLeaseBusyError {
+  constructor() {
+    super();
+    this.name = 'AuditLeaseLostError';
+  }
+}
+
+/** リースの所有権を確かめるために、操作へ渡すもの。 */
+export interface AuditLease {
+  /** 自分のリースがまだ有効かを確かめ、期限を延ばす。取られていたら例外を投げる。 */
+  assertActive: () => Promise<void>;
+}
+
+const RAW_STATEMENT = Symbol('rawD1Statement');
+
+function unwrapStatement(statement: D1PreparedStatement): D1PreparedStatement {
+  const raw = (statement as unknown as { [RAW_STATEMENT]?: D1PreparedStatement })[RAW_STATEMENT];
+  return raw ?? statement;
+}
+
 /**
  * 監査ログを書く操作を所有者単位で直列化する（issue #42）。
  *
@@ -760,8 +781,17 @@ export class AuditLeaseBusyError extends Error {
  *
  * データ変更と監査 INSERT を1つの batch で確定させたい呼び出し側（issue #98 / #97）も
  * この中で `db.batch` を組める（`worker/users.ts` の `purgeUser` も使う）。
+ *
+ * 操作が TTL を超えて長引くと、別の操作が期限切れのリースを回収して取れる。
+ * その後に古い操作が書き込まないよう、操作へ渡す `db` は書き込みの直前に
+ * 自分のトークンで期限を更新し、更新できなければ `AuditLeaseLostError` で止まる。
+ * KV など DB 以外を書き換える処理は、`lease.assertActive()` を呼んでから行う。
  */
-export async function withAuditLease<T>(db: D1Database, owner: number, operation: () => Promise<T>): Promise<T> {
+export async function withAuditLease<T>(
+  db: D1Database,
+  owner: number,
+  operation: (db: D1Database, lease: AuditLease) => Promise<T>,
+): Promise<T> {
   const token = crypto.randomUUID();
   let acquired = false;
   for (let attempt = 0; attempt < AUDIT_LEASE_ATTEMPTS && !acquired; attempt += 1) {
@@ -781,8 +811,54 @@ export async function withAuditLease<T>(db: D1Database, owner: number, operation
     await new Promise((resolve) => setTimeout(resolve, AUDIT_LEASE_WAIT_MS));
   }
   if (!acquired) throw new AuditLeaseBusyError();
+
+  let lost = false;
+  const lease: AuditLease = {
+    assertActive: async () => {
+      if (lost) throw new AuditLeaseLostError();
+      const renewed = await db
+        .prepare('UPDATE audit_lease SET expires_at = ? WHERE owner_id = ? AND token = ?')
+        .bind(Date.now() + AUDIT_LEASE_MS, owner, token)
+        .run();
+      if ((renewed.meta.changes ?? 0) === 0) {
+        lost = true;
+        throw new AuditLeaseLostError();
+      }
+    },
+  };
+  const wrapStatement = (statement: D1PreparedStatement): D1PreparedStatement => {
+    const wrapped = {
+      [RAW_STATEMENT]: statement,
+      bind: (...values: unknown[]) =>
+        wrapStatement((statement.bind as (...args: unknown[]) => D1PreparedStatement)(...values)),
+      first: (...args: unknown[]) =>
+        (statement.first as (...args: unknown[]) => Promise<unknown>)(...args),
+      all: (...args: unknown[]) =>
+        (statement.all as (...args: unknown[]) => Promise<unknown>)(...args),
+      raw: (...args: unknown[]) =>
+        (statement.raw as (...args: unknown[]) => Promise<unknown>)(...args),
+      run: async () => {
+        await lease.assertActive();
+        return statement.run();
+      },
+    };
+    return wrapped as unknown as D1PreparedStatement;
+  };
+  const leasedDb = {
+    prepare: (query: string) => wrapStatement(db.prepare(query)),
+    batch: async (statements: D1PreparedStatement[]) => {
+      await lease.assertActive();
+      return db.batch(statements.map(unwrapStatement));
+    },
+    exec: async (query: string) => {
+      await lease.assertActive();
+      return db.exec(query);
+    },
+    dump: () => db.dump(),
+  } as unknown as D1Database;
+
   try {
-    return await operation();
+    return await operation(leasedDb, lease);
   } finally {
     // 自分のリースだけを消す（TTL 切れで別の人が取っていたら消さない）。
     await db
@@ -803,7 +879,7 @@ export async function recordAudit(
   after: unknown,
   actor?: string | null,
 ): Promise<void> {
-  await withAuditLease(db, owner, async () => {
+  await withAuditLease(db, owner, async (db) => {
     await (await auditStatement(db, owner, target, action, before, after, actor)).run();
   });
 }
@@ -1020,7 +1096,7 @@ export async function repairLegacyAuditChain(
   db: D1Database,
   owner: number,
 ): Promise<{ repaired: number; brokenId: number | null }> {
-  return withAuditLease(db, owner, async () => {
+  return withAuditLease(db, owner, async (db) => {
     const rows = await loadAuditChain(db, owner);
     const scan = await scanAuditChain(rows, owner);
     if (scan.brokenId != null) return { repaired: 0, brokenId: scan.brokenId };
@@ -1091,7 +1167,7 @@ export async function createInvoice(
   const dueDate = monthEnd(issueDate, 1);
   const now = new Date().toISOString();
 
-  return withAuditLease(db, owner, async () => {
+  return withAuditLease(db, owner, async (db) => {
     // 採番は「既存の最大値 + 1」なので、同時に作ると同じ番号になる。
     // 先に入れた側が勝ち、負けた側は読み直して次の番号でやり直す（issue #11）。
     for (let attempt = 0; attempt < 5; attempt += 1) {
@@ -1219,7 +1295,7 @@ export async function saveInvoice(
   // ここで読んだ revision がこの保存の土台。監査鎖の衝突でやり直すときも読み直さない
   // （読み直すと、別の保存に追い越されていても上書きしてしまう）。
   const expected = expectedRevision ?? before?.revision ?? 1;
-  return withAuditLease(db, owner, async () => {
+  return withAuditLease(db, owner, async (db) => {
     const now = new Date().toISOString();
     const guard = updateGuard(id, owner, expected + 1, now);
     // 監査ログには実際に保存された status を残す（input.status は使わない）。
@@ -1283,7 +1359,7 @@ export async function duplicateInvoice(
   const dueDate = monthEnd(issueDate, 1);
   const now = new Date().toISOString();
 
-  return withAuditLease(db, owner, async () => {
+  return withAuditLease(db, owner, async (db) => {
     // 複製でも採番するので、作成と同じく衝突したら読み直してやり直す。
     for (let attempt = 0; attempt < 5; attempt += 1) {
       const number = nextInvoiceNumber(await existingNumbers(db, owner), issueDate);
@@ -1333,7 +1409,7 @@ export async function deleteInvoice(
   id: number,
   actor?: string | null,
 ): Promise<boolean> {
-  return withAuditLease(db, owner, async () => {
+  return withAuditLease(db, owner, async (db) => {
     const before = await getInvoice(db, owner, id);
     if (!before) return false;
     // 発行済みは証憑なので消さない（訂正は複製。issue #119）。
@@ -1364,7 +1440,7 @@ export async function setInvoiceStatus(
   // 発行は revision を増やさない。PDF 出力直後にクライアントが「発行済み + 同一内容」を
   // 保存しに来る（no-op）ので、ここで増やすとその保存が 409 になってしまう。
   const now = new Date().toISOString();
-  await withAuditLease(db, owner, async () => {
+  await withAuditLease(db, owner, async (db) => {
     const audit = await auditStatement(
       db,
       owner,
@@ -1471,13 +1547,15 @@ export async function deleteOrphanPdfs(
 ): Promise<OrphanPdfSweepResult & { deleted: string[] }> {
   // リースの中で判定と削除を行う。発行（`markIssued`）も同じリースを使うため、
   // 判定の後に登録されても、削除中は登録されない（P1-02）。
-  return withAuditLease(db, owner, async () => {
+  return withAuditLease(db, owner, async (db, lease) => {
     const sweep = await listOrphanPdfs(kv, db, owner, now);
     if (sweep.error) return { orphans: [] as string[], entries: [] as OrphanPdfEntry[], deleted: [] as string[], error: '一覧を取得できませんでした' };
     const allowed = new Set(sweep.entries.filter((entry) => entry.eligible).map((entry) => entry.key));
     const deleted: string[] = [];
     for (const key of requested) {
       if (!allowed.has(key)) continue;
+      // 判定の後にリースを奪われていたら、KV を消さずに止まる。
+      await lease.assertActive();
       try {
         await kv.delete(key);
         deleted.push(key);
@@ -1541,8 +1619,9 @@ export async function markIssued(
   if (expectedRevision != null && (before == null || before.revision !== expectedRevision)) {
     throw new InvoiceConflictError();
   }
-  await withAuditLease(db, owner, async () => {
+  await withAuditLease(db, owner, async (db, lease) => {
     // PDF の実体を置くのも登録も同じリースの中。この間に孤児削除は割り込めない。
+    await lease.assertActive();
     await options.store?.();
     try {
       const at = new Date().toISOString();
