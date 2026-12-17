@@ -8,7 +8,8 @@
  *   - フォント Worker の CSS が 200
  *
  * SMOKE_EMAIL / SMOKE_PASSWORD があると、専用ユーザーで
- * 「請求書を1件作る → PDF を1枚生成 → 削除」まで確認する。
+ * 「下書きの請求書 → 削除（データが残らないこと）」と
+ * 「PDF を1枚生成した請求書 → 発行済みなので削除できないこと（409）」まで確認する。
  *
  * 使い方:
  *   node scripts/smoke.mjs
@@ -26,6 +27,10 @@ function check(condition, message) {
 async function status(path) {
   const response = await fetch(base + path, { redirect: 'manual' });
   return { status: response.status, response };
+}
+
+async function json(response) {
+  return response.json();
 }
 
 async function main() {
@@ -61,13 +66,16 @@ async function main() {
   check(cookie, 'ログインの Cookie が無い');
   console.log('ok: ログイン');
 
-  const created = await fetch(`${base}/api/invoices`, { method: 'POST', headers: { Cookie: cookie } });
-  check(created.status === 201, `請求書の作成が ${created.status}`);
-  const invoice = await created.json();
-  console.log('ok: 請求書の作成', invoice.number);
+  const createInvoice = async () => {
+    const response = await fetch(`${base}/api/invoices`, { method: 'POST', headers: { Cookie: cookie } });
+    check(response.status === 201, `請求書の作成が ${response.status}`);
+    const invoice = await json(response);
+    console.log('ok: 請求書の作成', invoice.number);
+    return invoice;
+  };
 
-  try {
-    const saved = await fetch(`${base}/api/invoices/${invoice.id}`, {
+  const saveInvoice = async (invoice) => {
+    const response = await fetch(`${base}/api/invoices/${invoice.id}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json', Cookie: cookie },
       body: JSON.stringify({
@@ -79,19 +87,32 @@ async function main() {
         revision: invoice.revision,
       }),
     });
-    check(saved.status === 200, `請求書の保存が ${saved.status}`);
+    check(response.status === 200, `請求書の保存が ${response.status}`);
+  };
 
-    const pdf = await fetch(`${base}/api/invoices/${invoice.id}/pdf`, { method: 'POST', headers: { Cookie: cookie } });
-    check(pdf.status === 200, `PDF の生成が ${pdf.status}`);
-    const head = new TextDecoder().decode(new Uint8Array(await pdf.arrayBuffer()).slice(0, 5));
-    check(head === '%PDF-', 'PDF の先頭が %PDF- ではない');
-    console.log('ok: PDF の生成');
-  } finally {
-    const removed = await fetch(`${base}/api/invoices/${invoice.id}`, { method: 'DELETE', headers: { Cookie: cookie } });
-    check(removed.status === 204 || removed.status === 404, `請求書の削除が ${removed.status}`);
-    console.log('ok: 請求書の削除');
-    await fetch(`${base}/api/auth/logout`, { method: 'POST', headers: { Cookie: cookie } });
-  }
+  // 流れ1: 下書きの請求書を作って削除できること。削除後もデータが残らないこと。
+  const draft = await createInvoice();
+  await saveInvoice(draft);
+  const removedDraft = await fetch(`${base}/api/invoices/${draft.id}`, { method: 'DELETE', headers: { Cookie: cookie } });
+  check(removedDraft.status === 204, `下書きの削除が ${removedDraft.status}`);
+  console.log('ok: 下書きの削除');
+  const fetchedDraft = await fetch(`${base}/api/invoices/${draft.id}`, { headers: { Cookie: cookie } });
+  check(fetchedDraft.status === 404, `削除後の GET が ${fetchedDraft.status}`);
+  console.log('ok: 削除後のデータなし');
+
+  // 流れ2: PDF を1枚生成すると発行済みになり、削除すると 409 になること。
+  const issued = await createInvoice();
+  await saveInvoice(issued);
+  const pdf = await fetch(`${base}/api/invoices/${issued.id}/pdf`, { method: 'POST', headers: { Cookie: cookie } });
+  check(pdf.status === 200, `PDF の生成が ${pdf.status}`);
+  const head = new TextDecoder().decode(new Uint8Array(await pdf.arrayBuffer()).slice(0, 5));
+  check(head === '%PDF-', 'PDF の先頭が %PDF- ではない');
+  console.log('ok: PDF の生成');
+  const removedIssued = await fetch(`${base}/api/invoices/${issued.id}`, { method: 'DELETE', headers: { Cookie: cookie } });
+  check(removedIssued.status === 409, `発行済み削除が ${removedIssued.status}`);
+  console.log('ok: 発行済み削除は409');
+
+  await fetch(`${base}/api/auth/logout`, { method: 'POST', headers: { Cookie: cookie } });
 }
 
 main().catch((error) => {
