@@ -2,12 +2,13 @@
 --
 -- Browser Rendering の無料枠はアカウント共有（1日10分）なので、
 -- 1人が連打すると全員の PDF 出力が止まる。D1 は書き込みが直列化されるため、
--- 「slot を INSERT OR IGNORE で取る」だけで原子的なセマフォになる（KV では CAS ができない）。
+-- 「owner を主キーにしたリースを INSERT OR IGNORE で取る」だけで原子的な
+-- 同時実行制御になる（KV では CAS ができない）。
 
--- 生成中リース。slot = 0..N-1 の固定枠で、expires_at を過ぎたら回収する。
+-- 生成中リース。owner を主キーにして、同時に1枠だけ持てる（1ユーザーあたりの同時実行上限）。
+-- expires_at を過ぎたら回収する。
 CREATE TABLE IF NOT EXISTS pdf_leases (
-  slot INTEGER PRIMARY KEY,
-  owner_id INTEGER NOT NULL,
+  owner_id INTEGER PRIMARY KEY,
   expires_at INTEGER NOT NULL
 );
 

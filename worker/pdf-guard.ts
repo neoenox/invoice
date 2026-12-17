@@ -6,15 +6,14 @@ import type { D1Database } from '@cloudflare/workers-types';
  * Browser Rendering の無料枠はアカウント共有で、連打されると全員の出力が止まる。
  * そのため
  *   - 1ユーザーあたり 1時間に PDF_RATE_LIMIT 回まで
- *   - 全体で PDF_MAX_CONCURRENCY 本まで（1ユーザーは同時に PDF_MAX_PER_USER 本まで）
+ *   - 全体で PDF_MAX_CONCURRENCY 本まで（1ユーザーあたり同時に1本まで）
  * に絞る。KV は条件付き書き込みができないので、直列化される D1 を使う
- * （`INSERT OR IGNORE` が slot の取り合いを原子的に解決する）。
+ * （`INSERT OR IGNORE` が owner 単位のリースの取り合いを原子的に解決する）。
  */
 
 export const PDF_RATE_LIMIT = 10;
 export const PDF_RATE_WINDOW_MS = 60 * 60 * 1000;
 export const PDF_MAX_CONCURRENCY = 2;
-export const PDF_MAX_PER_USER = 1;
 /** 生成中のリース。プロセスが落ちてもここで自動的に解放される。 */
 export const PDF_LEASE_MS = 90 * 1000;
 
@@ -51,53 +50,54 @@ export async function acquirePdfSlot(
     };
   }
 
-  // 1人が全部の枠を取らないようにする（他の人の出力を潰さない）。
-  const mine = await db
-    .prepare('SELECT COUNT(*) AS active FROM pdf_leases WHERE owner_id = ?')
-    .bind(ownerId)
-    .first<{ active: number }>();
-  if ((mine?.active ?? 0) >= PDF_MAX_PER_USER) {
+  // 枠の取得。`pdf_leases` は owner を主キーにしているので、同時リクエストで
+  // 同じ owner が2枠取れることはない（1ユーザーあたり同時に1本まで）。
+  // 全体の枠（PDF_MAX_CONCURRENCY）もこの1文で判定する（排他は D1 の直列化）。
+  const expiresAt = now + PDF_LEASE_MS;
+  const claim = await db
+    .prepare(
+      'INSERT OR IGNORE INTO pdf_leases (owner_id, expires_at) SELECT ?, ? WHERE (SELECT COUNT(*) FROM pdf_leases WHERE expires_at > ?) < ?',
+    )
+    .bind(ownerId, expiresAt, now, PDF_MAX_CONCURRENCY)
+    .run();
+  if ((claim.meta.changes ?? 0) === 0) {
+    // 取れなかった理由を調べる。同じ owner のリースがあるか、全体の枠が埋まっているか。
+    const mine = await db
+      .prepare('SELECT expires_at AS expires_at FROM pdf_leases WHERE owner_id = ?')
+      .bind(ownerId)
+      .first<{ expires_at: number }>();
+    if (mine) {
+      return {
+        ok: false,
+        reason: 'busy',
+        retryAt: mine.expires_at,
+        message: 'このアカウントのPDF生成が進行中です。少し待ってからお試しください。',
+      };
+    }
+    const next = await db
+      .prepare('SELECT MIN(expires_at) AS next FROM pdf_leases WHERE expires_at > ?')
+      .bind(now)
+      .first<{ next: number | null }>();
     return {
       ok: false,
       reason: 'busy',
-      retryAt: now + 5_000,
-      message: 'このアカウントのPDF生成が進行中です。少し待ってからお試しください。',
+      retryAt: next?.next ?? now + 5_000,
+      message: 'PDF生成がいま混み合っています。少し待ってからお試しください。',
     };
   }
 
-  for (let slot = 0; slot < PDF_MAX_CONCURRENCY; slot += 1) {
-    const claim = await db
-      .prepare('INSERT OR IGNORE INTO pdf_leases (slot, owner_id, expires_at) VALUES (?, ?, ?)')
-      .bind(slot, ownerId, now + PDF_LEASE_MS)
-      .run();
-    if (claim.meta.changes > 0) {
-      // 記録は描画が成功してから（`recordPdfRender`）。失敗した描画で枠を消費しない（issue #123）。
-      let released = false;
-      return {
-        ok: true,
-        remaining: Math.max(0, PDF_RATE_LIMIT - used - 1),
-        release: async () => {
-          if (released) return;
-          released = true;
-          // 解放に失敗しても TTL で回収されるので、ここでは握りつぶす。
-          await db
-            .prepare('DELETE FROM pdf_leases WHERE slot = ? AND owner_id = ?')
-            .bind(slot, ownerId)
-            .run()
-            .catch(() => undefined);
-        },
-      };
-    }
-  }
-
-  const next = await db
-    .prepare('SELECT MIN(expires_at) AS next FROM pdf_leases')
-    .first<{ next: number | null }>();
+  // 記録は描画が成功してから（`recordPdfRender`）。失敗した描画で枠を消費しない（issue #123）。
   return {
-    ok: false,
-    reason: 'busy',
-    retryAt: next?.next ?? now + 5_000,
-    message: 'PDF生成がいま混み合っています。少し待ってからお試しください。',
+    ok: true,
+    remaining: Math.max(0, PDF_RATE_LIMIT - used - 1),
+    release: async () => {
+      // 解放に失敗しても TTL で回収されるので、ここでは握りつぶす。
+      await db
+        .prepare('DELETE FROM pdf_leases WHERE owner_id = ? AND expires_at = ?')
+        .bind(ownerId, expiresAt)
+        .run()
+        .catch(() => undefined);
+    },
   };
 }
 
