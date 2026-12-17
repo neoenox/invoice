@@ -95,7 +95,7 @@ export function todayISO(now = new Date()): string {
 
 /** 指定日から monthOffset か月後の月末日を ISO 日付で返す。 */
 export function monthEnd(isoDate: string, monthOffset: number): string {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate);
+  const match = /^(\d{4})-(\d{2})-\d{2}$/.exec(isoDate);
   if (!match) throw new Error(`invalid date: ${isoDate}`);
   const year = Number(match[1]);
   const month = Number(match[2]);
