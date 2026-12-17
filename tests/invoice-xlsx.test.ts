@@ -229,28 +229,30 @@ describe('invoiceXlsxSpec', () => {
     expect(number('G10')).toBe(29920);
 
     // 12行目が見出し、13行目から明細。
-    expect([text('A12'), text('B12'), text('C12'), text('D12'), text('E12'), text('F12'), text('G12')]).toEqual([
-      'No',
-      '品目',
-      '数量',
-      '単位',
-      '単価',
-      '金額',
-      '税率',
-    ]);
-    expect([number('A13'), text('B13'), number('C13'), text('D13'), number('E13'), number('F13'), text('G13')]).toEqual([
-      1,
-      '作業',
-      2.5,
-      '式',
-      10000,
-      25000,
-      '10%',
-    ]);
+    expect([
+      text('A12'),
+      text('B12'),
+      text('C12'),
+      text('D12'),
+      text('E12'),
+      text('F12'),
+      text('G12'),
+      text('H12'),
+    ]).toEqual(['No', '品目', '数量', '単位', '単価（税抜）', '金額（税抜）', '税率', '金額（税込）']);
+    expect([
+      number('A13'),
+      text('B13'),
+      number('C13'),
+      text('D13'),
+      number('E13'),
+      number('F13'),
+      text('G13'),
+      number('H13'),
+    ]).toEqual([1, '作業', 2.5, '式', 10000, 25000, '10%', 27500]);
     expect(text('G14')).toBe('8%（軽減）');
     expect(text('G15')).toBe('非課税');
-    // H 列は罫線だけの空セル（値は持たない）。
-    expect(cells.get('H13')).toMatchObject({ number: null, text: null });
+    // 税込金額は行ごとに税額を出して足す（10%: 27500 / 8%: 1620 / 非課税: 800）。
+    expect([number('H13'), number('H14'), number('H15')]).toEqual([27500, 1620, 800]);
 
     // 16行目が空行、17行目から小計・税率ごとの対価額と税額・合計（右）と備考・振込先（左）。
     expect([text('G17'), number('H17')]).toEqual(['小計', 27300]);
@@ -266,6 +268,7 @@ describe('invoiceXlsxSpec', () => {
 
     // 末尾の注記。
     expect(text('A24')).toBe('※ 消費税は税率ごとに対価額を合計し、1円未満を切り捨てております。');
+    expect(text('A25')).toBe('※ 明細の金額（税込）は1行ごとに1円未満を切り捨てております。');
   });
 
   it('セル結合を帳票の区切りに合わせて指定する', () => {
@@ -295,6 +298,7 @@ describe('invoiceXlsxSpec', () => {
       'A20:F20',
       'A21:F21',
       'A24:H24',
+      'A25:H25',
     ]);
   });
 

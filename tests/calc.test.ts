@@ -4,6 +4,7 @@ import {
   formatMoney,
   formatQuantity,
   lineAmount,
+  lineTaxIncluded,
   monthEnd,
   nextInvoiceNumber,
   parseQuantity,
@@ -16,6 +17,16 @@ describe('lineAmount', () => {
     expect(lineAmount(1000, 1000)).toBe(1000);
     expect(lineAmount(2500, 1200)).toBe(3000);
     expect(lineAmount(999, 1)).toBe(0);
+  });
+});
+
+describe('lineTaxIncluded', () => {
+  it('行金額に税率をかけて1円未満を切り捨て、税込金額を返す', () => {
+    expect(lineTaxIncluded(2500, 10000, 10)).toBe(27500);
+    expect(lineTaxIncluded(3000, 500, 8)).toBe(1620);
+    expect(lineTaxIncluded(1000, 800, 0)).toBe(800);
+    // 行ごとに切り捨てる（1005 の 10% は 100）。
+    expect(lineTaxIncluded(1000, 1005, 10)).toBe(1105);
   });
 });
 

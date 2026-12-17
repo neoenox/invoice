@@ -22,6 +22,12 @@ export function lineAmount(quantityMilli: number, unitPrice: number): number {
   return Math.floor((quantityMilli * unitPrice) / 1000);
 }
 
+/** 行の税込金額 = 行金額 + floor(行金額 × 税率 / 100)。0% は行金額そのまま。 */
+export function lineTaxIncluded(quantityMilli: number, unitPrice: number, taxRate: number): number {
+  const amount = lineAmount(quantityMilli, unitPrice);
+  return amount + Math.floor((amount * taxRate) / 100);
+}
+
 /** 税率ごとに対価を合計し、税率ごとに1回だけ1円未満を切り捨てる。 */
 export function computeTotals(lines: LineInput[]): Totals {
   const baseByRate = new Map<number, number>();

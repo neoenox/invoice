@@ -1,4 +1,4 @@
-import { computeTotals, formatDateJa, formatMoney, formatQuantity, lineAmount } from '../shared/calc';
+import { computeTotals, formatDateJa, formatMoney, formatQuantity, lineAmount, lineTaxIncluded } from '../shared/calc';
 import type { InvoiceInput, InvoiceLine, Settings } from '../shared/types';
 
 function esc(value: string): string {
@@ -46,10 +46,11 @@ export function renderInvoiceHtml(invoice: InvoiceInput, settings: Settings, opt
       <td class="c-num">${formatMoney(line.unit_price)}</td>
       <td class="c-num strong">${formatMoney(amount)}</td>
       <td class="c-rate">${rateLabel(line)}</td>
+      <td class="c-num">${formatMoney(lineTaxIncluded(line.quantity_milli, line.unit_price, line.tax_rate))}</td>
     </tr>`;
         })
         .join('\n')
-    : `<tr><td colspan="7" class="empty">明細が未入力です</td></tr>`;
+    : `<tr><td colspan="8" class="empty">明細が未入力です</td></tr>`;
 
   // 適格請求書は「税率ごとに区分して合計した対価の額」と「その税額」の両方が要る
   // （消費税法第57条の4第1項第4号。issue #118）。税率ごとに対価額 → 税額の順で並べる。
@@ -219,9 +220,10 @@ export function renderInvoiceHtml(invoice: InvoiceInput, settings: Settings, opt
         <th class="c-name">品目</th>
         <th class="c-num">数量</th>
         <th class="c-unit">単位</th>
-        <th class="c-num">単価</th>
-        <th class="c-num">金額</th>
+        <th class="c-num">単価（税抜）</th>
+        <th class="c-num">金額（税抜）</th>
         <th class="c-rate">税率</th>
+        <th class="c-num">金額（税込）</th>
       </tr>
     </thead>
     <tbody>
@@ -234,6 +236,7 @@ export function renderInvoiceHtml(invoice: InvoiceInput, settings: Settings, opt
       <div class="note">${invoice.note ? `<div class="h">備考</div>${esc(invoice.note)}` : ''}</div>
       ${settings.bank_info ? `<div class="bank"><div class="h">お振込先</div>${esc(settings.bank_info)}</div>` : ''}
       ${totals.taxTotal > 0 ? '<div class="fine">※ 消費税は税率ごとに対価額を合計し、1円未満を切り捨てております。</div>' : ''}
+      ${totals.taxTotal > 0 ? '<div class="fine">※ 明細の金額（税込）は1行ごとに1円未満を切り捨てております。</div>' : ''}
       ${reducedRateNote}
     </div>
     <div class="totals-cell">

@@ -56,6 +56,28 @@ describe('帳票の記載要件', () => {
     expect(html).toContain('10,000');
   });
 
+  it('明細に税抜と税込の金額を並べて出す', () => {
+    const html = renderInvoiceHtml(
+      invoice([
+        { item_id: null, name: '作業', quantity_milli: 2500, unit: '式', unit_price: 10000, tax_rate: 10 },
+        { item_id: null, name: '飲食料品', quantity_milli: 1000, unit: '個', unit_price: 500, tax_rate: 8 },
+        { item_id: null, name: '送料', quantity_milli: 1000, unit: '回', unit_price: 800, tax_rate: 0, tax_category: '非課税' },
+      ]),
+      settings,
+    );
+
+    expect(html).toContain('<th class="c-num">単価（税抜）</th>');
+    expect(html).toContain('<th class="c-num">金額（税抜）</th>');
+    expect(html).toContain('<th class="c-num">金額（税込）</th>');
+    // 税抜金額と税込金額（行ごとに floor(金額×税率/100) を足す）。
+    expect(html).toContain('<td class="c-num strong">25,000</td>');
+    expect(html).toContain('<td class="c-num">27,500</td>');
+    expect(html).toContain('<td class="c-num strong">500</td>');
+    expect(html).toContain('<td class="c-num">540</td>');
+    expect(html).toContain('<td class="c-num">800</td>');
+    expect(html).toContain('※ 明細の金額（税込）は1行ごとに1円未満を切り捨てております。');
+  });
+
   it('10% と 8% が混在しても、税率ごとの対価の額をそれぞれ出す（#118）', () => {
     const html = renderInvoiceHtml(
       invoice([
