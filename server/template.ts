@@ -135,7 +135,7 @@ export function renderInvoiceHtml(invoice: InvoiceInput, settings: Settings, opt
 
   .from { width: 62mm; flex: none; font-size: 11px; color: #3d4652; position: relative; padding-right: 2px; }
   .from .logo { max-height: 44px; max-width: 100%; display: block; margin-bottom: 6px; }
-  .from-name { font-size: 14px; font-weight: 700; color: #1a1f26; margin-bottom: 4px; }
+  .from-name { font-size: 14px; font-weight: 700; color: #1a1f26; margin-bottom: 4px; text-align: right; }
   .from .reg { margin-top: 3px; }
   .from .hanko { position: absolute; right: 0; top: 34px; width: 58px; height: 58px; object-fit: contain; opacity: 0.9; }
 
