@@ -68,7 +68,7 @@ const META_VALUE: CellStyle = { font: { bold: true, size: 9 }, align: 'right', v
 
 const TO_NAME: CellStyle = { font: { bold: true, size: 16 }, border: { bottom: 'medium' }, valign: 'bottom' };
 const TO_LINE: CellStyle = { font: { size: 9, color: INK }, valign: 'center' };
-const FROM_NAME: CellStyle = { font: { bold: true, size: 11 }, valign: 'center' };
+const FROM_NAME: CellStyle = { font: { bold: true, size: 11 }, align: 'right', valign: 'center' };
 const FROM_LINE: CellStyle = { font: { size: 8.5, color: MUTED }, valign: 'center' };
 
 const AMOUNT_BAND: CellStyle['border'] = { top: 'medium', bottom: 'thin' };
