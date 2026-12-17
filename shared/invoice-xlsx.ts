@@ -1,4 +1,4 @@
-import { computeTotals, formatDateJa, formatMoney, formatQuantity, lineAmount } from './calc';
+import { computeTotals, formatDateJa, formatMoney, formatQuantity, lineAmount, lineTaxIncluded } from './calc';
 import type { Invoice, InvoiceLine, Settings } from './types';
 import type { CellStyle, SheetRow, SheetSpec, StyledCell, XlsxCell } from './xlsx';
 
@@ -12,7 +12,7 @@ import type { CellStyle, SheetRow, SheetSpec, StyledCell, XlsxCell } from './xls
 
 /** 品目名の列幅。折り返し行数の見積もりにも使う。 */
 const NAME_WIDTH = 28;
-/** 列幅。A=No、B=品目、C=数量、D=単位、E=単価、F=金額、G=税率、H=金額の桁合わせ。 */
+/** 列幅。A=No、B=品目、C=数量、D=単位、E=単価、F=金額、G=税率、H=金額（税込）（合計欄の金額もここ）。 */
 const COLUMN_WIDTHS = [5, NAME_WIDTH, 9, 6, 12, 14, 8, 14];
 /** A〜F を結合したときの幅（備考・振込先の折り返し行数を見積もる）。 */
 const NOTE_WIDTH = COLUMN_WIDTHS.slice(0, 6).reduce((total, width) => total + width, 0);
@@ -129,6 +129,7 @@ const SIDE_BODY: CellStyle = { font: { size: 9, color: MUTED }, wrap: true, vali
 const FINE: CellStyle = { font: { size: 8, color: FAINT } };
 
 const TAX_NOTE = '※ 消費税は税率ごとに対価額を合計し、1円未満を切り捨てております。';
+const LINE_TAX_NOTE = '※ 明細の金額（税込）は1行ごとに1円未満を切り捨てております。';
 
 /** 明細の1行。罫線は全辺 thin、偶数行（0始まりの奇数番目）は背景を敷く。 */
 function detailRow(line: InvoiceLine, index: number): SheetRow {
@@ -142,7 +143,10 @@ function detailRow(line: InvoiceLine, index: number): SheetRow {
     styled(line.unit_price, withStripe(DETAIL_MONEY)),
     styled(lineAmount(line.quantity_milli, line.unit_price), withStripe(DETAIL_MONEY)),
     styled(taxLabel(line), withStripe(DETAIL_RATE)),
-    styled(null, withStripe(DETAIL_BLANK)),
+    styled(
+      lineTaxIncluded(line.quantity_milli, line.unit_price, line.tax_rate),
+      withStripe(DETAIL_MONEY),
+    ),
   ];
 }
 
@@ -287,10 +291,10 @@ export function invoiceXlsxSpec(invoice: Invoice, settings: Settings): SheetSpec
     styled('品目', HEADER_LEFT),
     styled('数量', HEADER),
     styled('単位', HEADER),
-    styled('単価', HEADER),
-    styled('金額', HEADER),
+    styled('単価（税抜）', HEADER),
+    styled('金額（税抜）', HEADER),
     styled('税率', HEADER),
-    styled(null, HEADER),
+    styled('金額（税込）', HEADER),
   ]);
   rowHeights.push(18);
 
@@ -388,6 +392,11 @@ export function invoiceXlsxSpec(invoice: Invoice, settings: Settings): SheetSpec
     rows.push([styled(TAX_NOTE, FINE)]);
     rowHeights.push(15);
     merges.push(`A${rowNumber}:H${rowNumber}`);
+
+    const lineNoteRow = rows.length + 1;
+    rows.push([styled(LINE_TAX_NOTE, FINE)]);
+    rowHeights.push(15);
+    merges.push(`A${lineNoteRow}:H${lineNoteRow}`);
   }
 
   return {

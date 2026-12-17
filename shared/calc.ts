@@ -22,6 +22,12 @@ export function lineAmount(quantityMilli: number, unitPrice: number): number {
   return Math.floor((quantityMilli * unitPrice) / 1000);
 }
 
+/** 行の税込金額 = 行金額 + floor(行金額 × 税率 / 100)。0% は行金額そのまま。 */
+export function lineTaxIncluded(quantityMilli: number, unitPrice: number, taxRate: number): number {
+  const amount = lineAmount(quantityMilli, unitPrice);
+  return amount + Math.floor((amount * taxRate) / 100);
+}
+
 /** 税率ごとに対価を合計し、税率ごとに1回だけ1円未満を切り捨てる。 */
 export function computeTotals(lines: LineInput[]): Totals {
   const baseByRate = new Map<number, number>();
@@ -89,7 +95,7 @@ export function todayISO(now = new Date()): string {
 
 /** 指定日から monthOffset か月後の月末日を ISO 日付で返す。 */
 export function monthEnd(isoDate: string, monthOffset: number): string {
-  const match = /^(\d{4})-(\d{2})-\d{2}$/.exec(isoDate);
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate);
   if (!match) throw new Error(`invalid date: ${isoDate}`);
   const year = Number(match[1]);
   const month = Number(match[2]);
