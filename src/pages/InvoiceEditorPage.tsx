@@ -750,6 +750,7 @@ export function InvoiceEditorPage({ id }: { id: number }) {
                           inputMode="decimal"
                           placeholder="例）1"
                           value={line.quantity}
+                          onFocus={(event) => event.target.select()}
                           data-line={index}
                           data-field="quantity"
                           onKeyDown={onEnter(index, 'quantity')}
