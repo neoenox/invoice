@@ -599,6 +599,7 @@ export function InvoiceEditorPage({ id }: { id: number }) {
                 <span>顧客名</span>
                 <input
                   className="input"
+                  placeholder="例）株式会社サンプル"
                   value={draft.customer.name}
                   onChange={(event) => update({ customer: { ...draft.customer, name: event.target.value } })}
                 />
@@ -622,6 +623,7 @@ export function InvoiceEditorPage({ id }: { id: number }) {
               <span>部署・担当者</span>
               <input
                 className="input"
+                placeholder="例）購買部 山田"
                 value={draft.customer.department}
                 onChange={(event) => update({ customer: { ...draft.customer, department: event.target.value } })}
               />
@@ -631,6 +633,7 @@ export function InvoiceEditorPage({ id }: { id: number }) {
                 <span>郵便番号</span>
                 <input
                   className="input"
+                  placeholder="例）100-0001"
                   value={draft.customer.postal_code}
                   onChange={(event) => update({ customer: { ...draft.customer, postal_code: event.target.value } })}
                 />
@@ -639,6 +642,7 @@ export function InvoiceEditorPage({ id }: { id: number }) {
                 <span>住所</span>
                 <input
                   className="input"
+                  placeholder="例）東京都千代田区千代田1-1"
                   value={draft.customer.address}
                   onChange={(event) => update({ customer: { ...draft.customer, address: event.target.value } })}
                 />
@@ -648,6 +652,7 @@ export function InvoiceEditorPage({ id }: { id: number }) {
               <span>メール</span>
               <input
                 className="input"
+                placeholder="例）buyer@example.com"
                 value={draft.customer.email}
                 onChange={(event) => update({ customer: { ...draft.customer, email: event.target.value } })}
               />
@@ -663,6 +668,7 @@ export function InvoiceEditorPage({ id }: { id: number }) {
                 <span>請求書番号</span>
                 <input
                   className="input"
+                  placeholder="例）202612-001"
                   value={draft.number}
                   onChange={(event) => update({ number: event.target.value })}
                 />
@@ -731,7 +737,7 @@ export function InvoiceEditorPage({ id }: { id: number }) {
                           list="item-options"
                           value={line.name}
                           title={line.name}
-                          placeholder="品目名"
+                          placeholder="例）Web制作費"
                           data-line={index}
                           data-field="name"
                           onKeyDown={onEnter(index, 'name')}
@@ -742,6 +748,7 @@ export function InvoiceEditorPage({ id }: { id: number }) {
                         <input
                           className={quantity === null ? 'cell-input invalid' : 'cell-input'}
                           inputMode="decimal"
+                          placeholder="例）1"
                           value={line.quantity}
                           data-line={index}
                           data-field="quantity"
@@ -752,6 +759,7 @@ export function InvoiceEditorPage({ id }: { id: number }) {
                       <td className="c-unit" data-label="単位">
                         <input
                           className="cell-input"
+                          placeholder="例）式"
                           value={line.unit}
                           data-line={index}
                           data-field="unit"
@@ -763,6 +771,7 @@ export function InvoiceEditorPage({ id }: { id: number }) {
                         <input
                           className="cell-input num"
                           inputMode="numeric"
+                          placeholder="例）10000"
                           value={line.unit_price}
                           data-line={index}
                           data-field="unit_price"
@@ -885,6 +894,7 @@ export function InvoiceEditorPage({ id }: { id: number }) {
             <textarea
               className="input textarea"
               rows={3}
+              placeholder="例）お世話になっております。下記の通りご請求申し上げます。"
               value={draft.note}
               onChange={(event) => update({ note: event.target.value })}
             />
