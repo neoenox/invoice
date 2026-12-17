@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="請求書">
+  <rect width="64" height="64" rx="14" fill="#245a8d"/>
+  <path d="M13 7h27l11 11v39H13z" fill="#ffffff"/>
+  <path d="M40 7l11 11H40z" fill="#a8c3dd"/>
+  <g fill="none" stroke="#245a8d" stroke-width="4.2" stroke-linecap="round">
+    <path d="M21 27h23"/>
+    <path d="M21 37h23"/>
+    <path d="M21 47h14"/>
+  </g>
+</svg>
