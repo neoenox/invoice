@@ -150,8 +150,8 @@ function logRender(ownerId: number, at: number): void {
   db.prepare('INSERT INTO pdf_render_log (owner_id, at) VALUES (?, ?)').run(ownerId, at);
 }
 
-function lease(slot: number, ownerId: number, expiresAt: number): void {
-  db.prepare('INSERT INTO pdf_leases (slot, owner_id, expires_at) VALUES (?, ?, ?)').run(slot, ownerId, expiresAt);
+function lease(ownerId: number, expiresAt: number): void {
+  db.prepare('INSERT INTO pdf_leases (owner_id, expires_at) VALUES (?, ?)').run(ownerId, expiresAt);
 }
 
 function leaseCount(ownerId: number): number {
@@ -220,8 +220,8 @@ describe('acquirePdfSlot', () => {
 
   it('全体の枠が埋まったら busy（他の人の生成を潰さない）', async () => {
     const now = 1_000_000;
-    lease(0, 2, now + PDF_LEASE_MS);
-    lease(1, 3, now + PDF_LEASE_MS);
+    lease(2, now + PDF_LEASE_MS);
+    lease(3, now + PDF_LEASE_MS);
 
     const slot = await acquirePdfSlot(database, 1, now);
     expect(slot.ok).toBe(false);
@@ -232,8 +232,8 @@ describe('acquirePdfSlot', () => {
 
   it('期限切れのリースは回収してから枠を取る', async () => {
     const now = 1_000_000;
-    lease(0, 2, now - 1);
-    lease(1, 3, now - 1);
+    lease(2, now - 1);
+    lease(3, now - 1);
     const slot = await acquirePdfSlot(database, 1, now);
     expect(slot.ok).toBe(true);
     if (!slot.ok) return;
@@ -248,6 +248,50 @@ describe('acquirePdfSlot', () => {
     const second = await acquirePdfSlot(database, 2, 1_000_000);
     const third = await acquirePdfSlot(database, 3, 1_000_000);
     expect([first.ok, second.ok, third.ok]).toEqual([true, true, false]);
+  });
+
+  it('同一 owner で同時実行すると成功は1件だけ', async () => {
+    const results = await Promise.all([
+      acquirePdfSlot(database, 1, 1_000_000),
+      acquirePdfSlot(database, 1, 1_000_000),
+    ]);
+    let okCount = 0;
+    for (const slot of results) if (slot.ok) okCount += 1;
+    expect(okCount).toBe(1);
+  });
+
+  it('異なる owner なら同時実行で最大2件まで成功する', async () => {
+    const results = await Promise.all([
+      acquirePdfSlot(database, 1, 1_000_000),
+      acquirePdfSlot(database, 2, 1_000_000),
+      acquirePdfSlot(database, 3, 1_000_000),
+    ]);
+    let okCount = 0;
+    for (const slot of results) if (slot.ok) okCount += 1;
+    expect(okCount).toBe(PDF_MAX_CONCURRENCY);
+  });
+
+  it('残り9回の状態から同時に2本走っても合計10回を超えない', async () => {
+    const now = 10_000_000;
+    for (let index = 0; index < PDF_RATE_LIMIT - 1; index += 1) {
+      logRender(1, now - (PDF_RATE_LIMIT - index) * 1000);
+    }
+    const results = await Promise.all([
+      acquirePdfSlot(database, 1, now),
+      acquirePdfSlot(database, 1, now),
+    ]);
+    let okCount = 0;
+    for (const slot of results) if (slot.ok) okCount += 1;
+    expect(okCount).toBe(1);
+    // 成功した分を描画成功として記録しても合計は PDF_RATE_LIMIT を超えない。
+    for (const slot of results) {
+      if (slot.ok) {
+        await slot.release();
+        await recordPdfRender(database, 1, now);
+      }
+    }
+    const total = db.prepare('SELECT COUNT(*) AS n FROM pdf_render_log WHERE owner_id = 1').get() as { n: number };
+    expect(total.n).toBeLessThanOrEqual(PDF_RATE_LIMIT);
   });
 });
 
@@ -305,8 +349,8 @@ describe('POST /api/invoices/:id/pdf の制限', () => {
   it('全体が混み合っていれば 503（自分のせいではないので 429 にしない）', async () => {
     const invoice = await readyInvoice();
     const now = Date.now();
-    lease(0, 2, now + PDF_LEASE_MS);
-    lease(1, 3, now + PDF_LEASE_MS);
+    lease(2, now + PDF_LEASE_MS);
+    lease(3, now + PDF_LEASE_MS);
 
     const response = await request(`/api/invoices/${invoice.id}/pdf`, { method: 'POST' });
     expect(response.status).toBe(503);
