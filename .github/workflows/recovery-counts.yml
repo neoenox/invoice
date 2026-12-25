@@ -44,6 +44,7 @@ jobs:
           q() {
             local label="$1" sql="$2" output
             output="$(mktemp)"
+            tmp_files+=("$output")
             echo "== $label =="
             if ! npx wrangler d1 execute invoice --remote --json --command "$sql" >"$output"; then
               echo "D1_QUERY_FAILED label=$label" >&2
