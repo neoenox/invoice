@@ -59,7 +59,10 @@ const MAX_IMAGE_BYTES = 200 * 1024;
 const MAX_BODY_BYTES = 1024 * 1024;
 
 function safeFileName(value: string): string {
-  return value.replace(/[\\/:*?"<>|\r\n]/g, '_').slice(0, 80);
+  const sliced = value.replace(/[\\/:*?"<>|\r\n]/g, '_').slice(0, 80);
+  // サロゲートペアの途中で切ると、ヘッダの encodeURIComponent が URIError を投げる。
+  const last = sliced.charCodeAt(sliced.length - 1);
+  return last >= 0xd800 && last <= 0xdbff ? sliced.slice(0, -1) : sliced;
 }
 
 /** ブラウザの通常のフォーム送信で来たか（パスワード保存を促すため、こちらは303で返す）。 */
@@ -133,7 +136,13 @@ function parseImageDataUrl(dataUrl: string): ParsedImage {
   const match = /^data:image\/(png|jpeg);base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl);
   if (!match) throw new HttpError(400, '画像はPNGまたはJPEGを指定してください');
 
-  const binary = atob(match[2] ?? '');
+  let binary: string;
+  try {
+    binary = atob(match[2] ?? '');
+  } catch {
+    // base64 として壊れている（例: `===`）。500 にせず入力エラーとして返す。
+    throw new HttpError(400, '画像データを読み取れませんでした');
+  }
   const bytes = new Uint8Array(binary.length);
   for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
 

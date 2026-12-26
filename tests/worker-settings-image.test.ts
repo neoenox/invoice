@@ -174,6 +174,15 @@ describe('ロゴの差し替えと削除（KV/D1 の順序・#100）', () => {
     expect(images.has(logoKey(oldName))).toBe(false);
   });
 
+  it('base64 として壊れた画像は 500 ではなく 400 で返す', async () => {
+    for (const dataUrl of ['data:image/png;base64,===', 'data:image/png;base64,A']) {
+      const response = await request('/api/settings', 'PUT', { company_name: 'テスト', logo_data_url: dataUrl });
+      expect(response.status).toBe(400);
+      expect(((await response.json()) as { error: string }).error).toContain('画像');
+    }
+    expect(images.size).toBe(0);
+  });
+
   it('削除は D1 を先に外し、KV の削除失敗は孤児として残す', async () => {
     const oldName = await seedLogo();
 

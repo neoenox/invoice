@@ -67,7 +67,10 @@ function assetFilename(kind: 'logo' | 'hanko', dataUrl: string): { name: string;
 }
 
 function safeFileName(value: string): string {
-  return value.replace(/[\\/:*?"<>|\r\n]/g, '_').slice(0, 80);
+  const sliced = value.replace(/[\\/:*?"<>|\r\n]/g, '_').slice(0, 80);
+  // サロゲートペアの途中で切ると、ヘッダの encodeURIComponent が URIError を投げる。
+  const last = sliced.charCodeAt(sliced.length - 1);
+  return last >= 0xd800 && last <= 0xdbff ? sliced.slice(0, -1) : sliced;
 }
 
 /** 発行済み PDF（または今作った PDF）を返す。 */

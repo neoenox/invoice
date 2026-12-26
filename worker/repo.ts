@@ -1296,6 +1296,15 @@ export async function saveInvoice(
   // （読み直すと、別の保存に追い越されていても上書きしてしまう）。
   const expected = expectedRevision ?? before?.revision ?? 1;
   return withAuditLease(db, owner, async (db) => {
+    // リースを待つ間に別の保存が revision を進めていたら、ここで止める。
+    // 条件付き UPDATE のガードは revision=expected+1 と updated_at=now を見るため、
+    // 追い越した保存と同じミリ秒だとガードが一致し、UPDATE が効かないのに明細の
+    // 削除と監査 INSERT だけが実行されてしまう。リース内は書き込みが直列なので、
+    // ここで現在の版を確かめれば足りる。
+    const current = await getInvoice(db, owner, id);
+    if (!current || (current.revision ?? 1) !== expected || current.status !== 'draft') {
+      throw new InvoiceConflictError();
+    }
     const now = new Date().toISOString();
     const guard = updateGuard(id, owner, expected + 1, now);
     // 監査ログには実際に保存された status を残す（input.status は使わない）。

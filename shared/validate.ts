@@ -84,11 +84,45 @@ export const CUSTOMER_LIMITS = {
   email: 200,
 } as const;
 
+/** 孤立したサロゲート（UTF-16 の片割れ）を U+FFFD に置き換える。 */
+function toWellFormed(value: string): string {
+  let out = '';
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = value.charCodeAt(index + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        out += value[index]! + value[index + 1]!;
+        index += 1;
+      } else {
+        out += '\uFFFD';
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      out += '\uFFFD';
+    } else {
+      out += value[index]!;
+    }
+  }
+  return out;
+}
+
+/** 上限で切るときにサロゲートペアを分断しない。 */
+function sliceWellFormed(text: string, maxLength: number): string {
+  if (text.length <= maxLength) return text;
+  const sliced = text.slice(0, maxLength);
+  const last = sliced.charCodeAt(sliced.length - 1);
+  return last >= 0xd800 && last <= 0xdbff ? sliced.slice(0, -1) : sliced;
+}
+
 export function str(value: unknown, maxLength = 2000): string {
-  return typeof value === 'string' ? value.slice(0, maxLength) : '';
+  return typeof value === 'string' ? sliceWellFormed(toWellFormed(value), maxLength) : '';
 }
 
 export function int(value: unknown, fallback = 0): number {
+  // Number(null) / Number('') / Number(false) は 0 になる。未入力は 0 ではなく
+  // fallback に戻す（税率の null が 0%＝非課税として保存されるのを防ぐ）。
+  if (value === null || value === undefined || typeof value === 'boolean') return fallback;
+  if (typeof value === 'string' && value.trim() === '') return fallback;
   const parsed = Number(value);
   return Number.isFinite(parsed) ? Math.trunc(parsed) : fallback;
 }

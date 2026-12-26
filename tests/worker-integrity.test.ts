@@ -311,6 +311,44 @@ describe('revision 条件付きの保存（issue #41）', () => {
     expect(after.lines.map((line) => line.name)).toEqual(['作業', '追加作業']);
   });
 
+  it('同じミリ秒に追い越された古い保存でも、明細と監査ログを書き換えない', async () => {
+    const invoice = await createDraft();
+    const competitorLines = [LINE, { ...LINE, name: '追加作業' }];
+    const staleInput = invoiceInput(invoice, { customer: CUSTOMER, note: '古い画面', lines: [LINE] });
+
+    vi.useFakeTimers();
+    try {
+      // 追い越す保存と古い保存の updated_at を同じ値にする（同一ミリ秒）。
+      vi.setSystemTime(new Date('2026-12-26T00:00:00.000Z'));
+      const racing = withCompetingSave(database, async () => {
+        const current = await stored(invoice.id);
+        await saveInvoice(
+          database,
+          owner,
+          invoice.id,
+          invoiceInput(current, { customer: CUSTOMER, note: '別の画面', lines: competitorLines }),
+          null,
+          current.revision ?? 1,
+        );
+      });
+
+      await expect(
+        saveInvoice(racing, owner, invoice.id, staleInput, null, invoice.revision ?? 1),
+      ).rejects.toBeInstanceOf(InvoiceConflictError);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    const after = await stored(invoice.id);
+    expect(after.note).toBe('別の画面');
+    expect(after.lines.map((line) => line.name)).toEqual(['作業', '追加作業']);
+    const updates = db
+      .prepare("SELECT after_json FROM audit_log WHERE action = 'update' ORDER BY id")
+      .all() as unknown as { after_json: string }[];
+    expect(updates).toHaveLength(1);
+    expect(JSON.parse(updates[0]!.after_json).note).toBe('別の画面');
+  });
+
   it('競合したとき監査ログにも保存の行を残さない', async () => {
     const invoice = await createDraft();
     const racing = withCompetingSave(database, async () => {

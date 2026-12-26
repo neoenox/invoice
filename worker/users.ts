@@ -393,6 +393,8 @@ export async function recordFailure(db: D1Database, email: string, ip: string): 
   const key = failureKey(email, ip);
   const now = Date.now();
   const expiresAt = now + FAILURE_WINDOW_MS;
+  // 期限切れの行はどのキーのものも残さない（別メールの失敗を繰り返されると増え続けるため）。
+  await db.prepare('DELETE FROM login_failures WHERE expires_at <= ?').bind(now).run();
   await db
     .prepare(
       `INSERT INTO login_failures (email, ip, count, expires_at) VALUES (?, ?, 1, ?)

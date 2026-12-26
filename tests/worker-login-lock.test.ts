@@ -178,6 +178,22 @@ describe('ログイン失敗の回数制限はメール + IP 単位（#120）', 
     expect((await login(env, 'wrong-password', { ip: '9'.repeat(200) })).status).toBe(429);
   });
 
+  it('期限切れの失敗記録は、次の失敗時に掃除される', async () => {
+    const env = testEnv();
+    db.prepare('INSERT INTO login_failures (email, ip, count, expires_at) VALUES (?, ?, ?, ?)').run(
+      'old@example.com',
+      ATTACKER_IP,
+      5,
+      Date.now() - 1000,
+    );
+
+    await login(env, 'wrong-password', { ip: OWNER_IP });
+
+    expect(
+      db.prepare("SELECT COUNT(*) AS n FROM login_failures WHERE email = 'old@example.com'").get(),
+    ).toEqual({ n: 0 });
+  });
+
   it('IP ごとに独立して数える（別 IP の失敗は混ざらない）', async () => {
     const env = testEnv();
     for (let attempt = 1; attempt <= MAX_LOGIN_FAILURES - 1; attempt += 1) {
