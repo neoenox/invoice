@@ -25,7 +25,19 @@ interface AccessClaims {
   email?: string;
 }
 
-let keyCache: { domain: string; keys: Jwk[]; fetchedAt: number } | null = null;
+const KEY_CACHE_MS = 3600_000;
+/** 未知の kid で再取得する最短間隔（未知の kid を連投されてもフェッチを増やさない）。 */
+const MISS_REFETCH_INTERVAL_MS = 30_000;
+
+interface KeyCache {
+  domain: string;
+  keys: Jwk[];
+  fetchedAt: number;
+  /** 直前に kid 不一致で取り直した時刻（0 は未実施）。 */
+  missFetchedAt: number;
+}
+
+let keyCache: KeyCache | null = null;
 
 function decodeBase64Url(input: string): Uint8Array<ArrayBuffer> {
   const base64 = input.replace(/-/g, '+').replace(/_/g, '/');
@@ -40,15 +52,18 @@ function decodeJson<T>(input: string): T {
   return JSON.parse(new TextDecoder().decode(decodeBase64Url(input))) as T;
 }
 
-async function getKeys(teamDomain: string): Promise<Jwk[]> {
-  if (keyCache && keyCache.domain === teamDomain && Date.now() - keyCache.fetchedAt < 3600_000) {
-    return keyCache.keys;
-  }
+async function getKeys(teamDomain: string, onMiss = false): Promise<Jwk[]> {
+  const now = Date.now();
+  const cached = keyCache && keyCache.domain === teamDomain && now - keyCache.fetchedAt < KEY_CACHE_MS ? keyCache : null;
+  if (cached && !onMiss) return cached.keys;
+  // kid がキャッシュに無い（鍵ローテーション）ときは取り直す。ただし連続の未知 kid では
+  // 一定間隔まで古いキャッシュを返し、外部フェッチを増やさない。
+  if (cached && now - cached.missFetchedAt < MISS_REFETCH_INTERVAL_MS) return cached.keys;
   const response = await fetch(`${teamDomain}/cdn-cgi/access/certs`);
   if (!response.ok) throw new Error(`Access の公開鍵を取得できませんでした (${response.status})`);
   const body = (await response.json()) as { keys?: Jwk[] };
   const keys = body.keys ?? [];
-  keyCache = { domain: teamDomain, keys, fetchedAt: Date.now() };
+  keyCache = { domain: teamDomain, keys, fetchedAt: now, missFetchedAt: cached ? now : 0 };
   return keys;
 }
 
@@ -114,19 +129,23 @@ async function verifyAccessUncached(request: Request, env: Env): Promise<AuthRes
   }
   if (!audiences.includes(audience)) return { ok: false, reason: 'bad audience' };
 
-  let keys: Jwk[];
+  // kid が付いているのに見つからないなら失敗させる（別の鍵へ勝手にフォールバックしない）。
+  // kid 無しは、公開鍵が1つだけのときのみ許可する（Access は常に kid を付ける）。
+  const findKey = (keys: Jwk[]): Jwk | undefined =>
+    header.kid ? keys.find((key) => key.kid === header.kid) : keys.length === 1 ? keys[0] : undefined;
+
+  let jwk: Jwk | undefined;
   try {
-    keys = await getKeys(teamDomain);
+    let keys = await getKeys(teamDomain);
+    jwk = findKey(keys);
+    if (!jwk && header.kid) {
+      // 鍵ローテーション直後はキャッシュに新しい kid が無いので、一度だけ取り直す。
+      keys = await getKeys(teamDomain, true);
+      jwk = findKey(keys);
+    }
   } catch {
     return { ok: false, reason: 'certs unavailable' };
   }
-  // kid が付いているのに見つからないなら失敗させる（別の鍵へ勝手にフォールバックしない）。
-  // kid 無しは、公開鍵が1つだけのときのみ許可する（Access は常に kid を付ける）。
-  const jwk = header.kid
-    ? keys.find((key) => key.kid === header.kid)
-    : keys.length === 1
-      ? keys[0]
-      : undefined;
   if (!jwk) return { ok: false, reason: 'unknown key id' };
   // 壊れた JWK は importKey が例外を投げる。500 にせず「認証失敗」として扱う。
   if (jwk.kty !== 'RSA' || typeof jwk.n !== 'string' || !jwk.n || typeof jwk.e !== 'string' || !jwk.e) {

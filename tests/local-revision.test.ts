@@ -115,6 +115,31 @@ describe('ローカル版の revision', () => {
     expect(getInvoice(db, created.id)?.issued_hash).toBe('hash-b');
   });
 
+  it('発行時の設定スナップショットを保存する（発行済み Excel の固定用）', () => {
+    const created = createInvoice(db, '2026-12-08');
+    saveInvoice(db, created.id, inputFor(created.number, '内容'), 1);
+    const revision = getInvoice(db, created.id)?.revision ?? 1;
+    const settings = {
+      company_name: '発行時の会社',
+      address: '東京都',
+      tel: '03-0000-0000',
+      email: '',
+      registration_no: '',
+      bank_info: '発行時の銀行',
+      default_note: '',
+      show_net_amount: 0,
+      logo_file: null,
+      hanko_file: null,
+    };
+
+    markIssuedLocal(db, created.id, { hash: 'cafe', key: 'issued/x/cafe.pdf', settings }, revision);
+
+    expect(getInvoice(db, created.id)?.issued_settings).toMatchObject({
+      company_name: '発行時の会社',
+      bank_info: '発行時の銀行',
+    });
+  });
+
   it('現在の revision で発行すれば発行済みになる', () => {
     const created = createInvoice(db, '2026-12-08');
     saveInvoice(db, created.id, inputFor(created.number, '発行内容'), 1);

@@ -205,6 +205,59 @@ describe('発行時のスナップショット', () => {
     expect(actions.filter((row) => row.action === 'issue').length).toBe(2);
   });
 
+  it('発行済みの Excel は発行時の会社情報と振込先で固定される', async () => {
+    await request('/api/settings', {
+      method: 'PUT',
+      body: JSON.stringify({
+        company_name: '発行時の会社',
+        bank_info: '発行時の銀行 本店 普通 111',
+        registration_no: 'T1234567890122',
+      }),
+    });
+    const invoice = await readyInvoice();
+    expect((await request(`/api/invoices/${invoice.id}/pdf`, { method: 'POST' })).status).toBe(200);
+
+    const saved = db
+      .prepare('SELECT issued_settings_json FROM invoices WHERE id = ?')
+      .get(invoice.id) as unknown as { issued_settings_json: string | null };
+    expect(JSON.parse(saved.issued_settings_json ?? '{}')).toMatchObject({
+      company_name: '発行時の会社',
+      bank_info: '発行時の銀行 本店 普通 111',
+    });
+
+    // 発行後に設定を変えても、発行済み請求書の Excel は発行時の内容のまま。
+    await request('/api/settings', {
+      method: 'PUT',
+      body: JSON.stringify({
+        company_name: '変更後の会社',
+        bank_info: '変更後の銀行 支店 普通 999',
+        registration_no: 'T2982642521100',
+      }),
+    });
+    const response = await request(`/api/invoices/${invoice.id}/xlsx`);
+    expect(response.status).toBe(200);
+    const sheet = new TextDecoder().decode(new Uint8Array(await response.arrayBuffer()));
+    expect(sheet).toContain('発行時の会社');
+    expect(sheet).toContain('発行時の銀行 本店 普通 111');
+    expect(sheet).toContain('T1234567890122');
+    expect(sheet).not.toContain('変更後の会社');
+    expect(sheet).not.toContain('変更後の銀行');
+  });
+
+  it('発行前の下書きの Excel は現在の設定を使う', async () => {
+    const invoice = await readyInvoice();
+    await request('/api/settings', {
+      method: 'PUT',
+      body: JSON.stringify({ company_name: '現在の会社', bank_info: '現在の銀行 本店 普通 222' }),
+    });
+
+    const response = await request(`/api/invoices/${invoice.id}/xlsx`);
+    expect(response.status).toBe(200);
+    const sheet = new TextDecoder().decode(new Uint8Array(await response.arrayBuffer()));
+    expect(sheet).toContain('現在の会社');
+    expect(sheet).toContain('現在の銀行 本店 普通 222');
+  });
+
   it('発行元の会社名が空なら発行しない（#109）', async () => {
     await request('/api/settings', { method: 'PUT', body: JSON.stringify({ company_name: '' }) });
     const invoice = await readyInvoice();

@@ -59,7 +59,10 @@ const MAX_IMAGE_BYTES = 200 * 1024;
 const MAX_BODY_BYTES = 1024 * 1024;
 
 function safeFileName(value: string): string {
-  return value.replace(/[\\/:*?"<>|\r\n]/g, '_').slice(0, 80);
+  const sliced = value.replace(/[\\/:*?"<>|\r\n]/g, '_').slice(0, 80);
+  // サロゲートペアの途中で切ると、ヘッダの encodeURIComponent が URIError を投げる。
+  const last = sliced.charCodeAt(sliced.length - 1);
+  return last >= 0xd800 && last <= 0xdbff ? sliced.slice(0, -1) : sliced;
 }
 
 /** ブラウザの通常のフォーム送信で来たか（パスワード保存を促すため、こちらは303で返す）。 */
@@ -133,7 +136,13 @@ function parseImageDataUrl(dataUrl: string): ParsedImage {
   const match = /^data:image\/(png|jpeg);base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl);
   if (!match) throw new HttpError(400, '画像はPNGまたはJPEGを指定してください');
 
-  const binary = atob(match[2] ?? '');
+  let binary: string;
+  try {
+    binary = atob(match[2] ?? '');
+  } catch {
+    // base64 として壊れている（例: `===`）。500 にせず入力エラーとして返す。
+    throw new HttpError(400, '画像データを読み取れませんでした');
+  }
   const bytes = new Uint8Array(binary.length);
   for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
 
@@ -889,7 +898,10 @@ app.get('/api/invoices/:id/xlsx', async (c) => {
   const owner = (await accountUserId(c))!;
   const invoice = await repo.getInvoice(c.env.DB, owner, id);
   if (!invoice) return c.json({ error: '請求書が見つかりません' }, 404);
-  const settings = await repo.getSettings(c.env.DB, owner);
+  const currentSettings = await repo.getSettings(c.env.DB, owner);
+  // 発行済みは発行時点の会社情報・振込先で固定する（PDF と同じ）。下書きは現在の設定を使う。
+  const settings =
+    invoice.status === 'issued' && invoice.issued_settings ? invoice.issued_settings : currentSettings;
 
   const body = createStyledXlsx(invoiceXlsxSpec(invoice, settings), '請求書');
   const fileName = safeFileName(`請求書_${invoice.number}_${invoice.customer.name}.xlsx`);
@@ -1030,7 +1042,7 @@ app.post('/api/invoices/:id/pdf', async (c) => {
       // PDF の実体を置く（`store`）も `markIssued` のリースの中で行う。
       // リースの外で置くと、その間に孤児削除が正規の PDF を消せる（P1-02）。
       // 登録に失敗したときの後片付け（`discard`）もリースの中で行う。
-      await repo.markIssued(c.env.DB, owner, id, { hash, key, actor: await actorEmail(c) }, invoice.revision ?? 1, {
+      await repo.markIssued(c.env.DB, owner, id, { hash, key, actor: await actorEmail(c), settings }, invoice.revision ?? 1, {
         requireDraft: invoice.status !== 'issued' && !reissue,
         // 発行済みを作り直すときは、描画前に読んだ issued_hash から変わっていないことを条件にする（issue #116）。
         expectedIssuedHash: invoice.status === 'issued' ? (invoice.issued_hash ?? null) : undefined,

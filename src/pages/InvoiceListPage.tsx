@@ -7,6 +7,11 @@ import { downloadBlob } from '../download';
 /** 1ページの件数（issue #112）。サーバーの既定と同じ。 */
 const PAGE_SIZE = 50;
 
+/** 削除後に表示するページ。いまのページに残りが無ければ1つ前へ戻す。 */
+export function nextPageAfterDelete(page: number, remainingRows: number): number {
+  return remainingRows <= 0 && page > 0 ? page - 1 : page;
+}
+
 export function InvoiceListPage({ go }: { go: (hash: string) => void }) {
   const [rows, setRows] = useState<InvoiceSummary[]>([]);
   const [total, setTotal] = useState(0);
@@ -58,6 +63,10 @@ export function InvoiceListPage({ go }: { go: (hash: string) => void }) {
     try {
       await api.deleteInvoice(row.id);
       setRows((current) => current.filter((item) => item.id !== row.id));
+      // 件数とページを合わせる（2ページ目の最後の1件を消すと、空のまま行き止まりになる）。
+      setTotal((current) => Math.max(0, current - 1));
+      const nextPage = nextPageAfterDelete(page, rows.length - 1);
+      if (nextPage !== page) setPage(nextPage);
       setError('');
       setMessage(`${row.number} を削除しました`);
     } catch (cause) {

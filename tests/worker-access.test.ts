@@ -20,6 +20,10 @@ const MIGRATIONS = path.resolve(process.cwd(), 'migrations');
 const TEAM_DOMAIN = 'https://example.cloudflareaccess.com';
 /** 壊れた JWKS を返す別ドメイン（鍵キャッシュをドメインで分けるため）。 */
 const BROKEN_TEAM_DOMAIN = 'https://broken.cloudflareaccess.com';
+/** 鍵ローテーションの確認用（鍵キャッシュをドメインで分ける）。 */
+const ROTATE_TEAM_DOMAIN = 'https://rotate.cloudflareaccess.com';
+const ROTATE_KID_A = 'rotate-a';
+const ROTATE_KID_B = 'rotate-b';
 const AUDIENCE = 'test-audience';
 const SESSION_SECRET = 'test-session-secret';
 const KID = 'test-kid';
@@ -48,7 +52,9 @@ function base64url(input: Uint8Array | string): string {
 }
 
 let privateKey: CryptoKey;
+let rotatePrivateKey: CryptoKey;
 let publicJwk: Record<string, unknown>;
+let rotateJwkB: Record<string, unknown>;
 /** ドメインごとの JWKS（テストから差し替える）。 */
 const jwksByDomain: Record<string, unknown[]> = {};
 
@@ -62,6 +68,14 @@ beforeAll(async () => {
   const jwk = await crypto.subtle.exportKey('jwk', pair.publicKey);
   publicJwk = { ...jwk, kid: KID, alg: 'RS256' };
   jwksByDomain[TEAM_DOMAIN] = [publicJwk];
+  jwksByDomain[ROTATE_TEAM_DOMAIN] = [{ ...jwk, kid: ROTATE_KID_A, alg: 'RS256' }];
+  const rotatePair = await crypto.subtle.generateKey(
+    { name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' },
+    true,
+    ['sign', 'verify'],
+  );
+  rotatePrivateKey = rotatePair.privateKey;
+  rotateJwkB = { ...(await crypto.subtle.exportKey('jwk', rotatePair.publicKey)), kid: ROTATE_KID_B, alg: 'RS256' };
   // kty が RSA でない鍵と、n が無い（importKey が例外を投げる）鍵。
   // どちらも 500 にせず 401 にする。
   jwksByDomain[BROKEN_TEAM_DOMAIN] = [
@@ -92,6 +106,8 @@ interface TokenOptions {
   teamDomain?: string;
   /** payload の上書き。`undefined` を渡すとそのクレームを落とす（必須クレームの検証用）。 */
   claims?: Record<string, unknown>;
+  /** 署名に使う秘密鍵（省略時は最初の鍵）。 */
+  key?: CryptoKey;
 }
 
 async function accessToken(options: TokenOptions = {}): Promise<string> {
@@ -109,7 +125,7 @@ async function accessToken(options: TokenOptions = {}): Promise<string> {
   const signingInput = `${base64url(JSON.stringify(header))}.${base64url(JSON.stringify(payload))}`;
   const signature = await crypto.subtle.sign(
     'RSASSA-PKCS1-v1_5',
-    privateKey,
+    options.key ?? privateKey,
     new TextEncoder().encode(signingInput),
   );
   return `${signingInput}.${base64url(new Uint8Array(signature))}`;
@@ -334,6 +350,35 @@ describe('Access のユーザー解決', () => {
     const response = await get('/api/auth/status', accessEnv(), await accessToken({ email: 'a@example.com' }));
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ signedIn: true, email: 'a@example.com', access: true });
+  });
+
+  it('JWKS のキャッシュ中に鍵が切り替わっても、新しい kid の JWT は再取得して通す', async () => {
+    addUser('rotate@example.com');
+    const env = accessEnv({ TEAM_DOMAIN: ROTATE_TEAM_DOMAIN });
+    // 古い鍵でキャッシュを温める。
+    const first = await get(
+      '/api/account',
+      env,
+      await accessToken({ email: 'rotate@example.com', teamDomain: ROTATE_TEAM_DOMAIN, kid: ROTATE_KID_A }),
+    );
+    expect(first.status).toBe(200);
+
+    // 鍵ローテーション: 新しい鍵が JWKS に追加される。
+    jwksByDomain[ROTATE_TEAM_DOMAIN] = [
+      { ...publicJwk, kid: ROTATE_KID_A },
+      rotateJwkB,
+    ];
+    const second = await get(
+      '/api/account',
+      env,
+      await accessToken({
+        email: 'rotate@example.com',
+        teamDomain: ROTATE_TEAM_DOMAIN,
+        kid: ROTATE_KID_B,
+        key: rotatePrivateKey,
+      }),
+    );
+    expect(second.status).toBe(200);
   });
 
   it('Cookie のユーザーが削除済みなら Access にフォールバックしない', async () => {

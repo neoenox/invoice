@@ -34,6 +34,7 @@ interface InvoiceRow {
   issued_by: string | null;
   issued_hash: string | null;
   issued_pdf_key: string | null;
+  issued_settings_json: string | null;
 }
 
 interface LineRow {
@@ -392,6 +393,17 @@ function toLine(row: LineRow): InvoiceLine {
   };
 }
 
+function parseIssuedSettings(raw: string | null | undefined): Settings | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<Settings> | null;
+    if (!parsed || typeof parsed !== 'object') return null;
+    return { ...EMPTY_SETTINGS, ...parsed };
+  } catch {
+    return null;
+  }
+}
+
 function toInvoice(row: InvoiceRow, lines: InvoiceLine[]): Invoice {
   return {
     id: row.id,
@@ -410,6 +422,7 @@ function toInvoice(row: InvoiceRow, lines: InvoiceLine[]): Invoice {
     issued_by: row.issued_by ?? null,
     issued_hash: row.issued_hash ?? null,
     issued_pdf_key: row.issued_pdf_key ?? null,
+    issued_settings: parseIssuedSettings(row.issued_settings_json),
   };
 }
 
@@ -1296,6 +1309,15 @@ export async function saveInvoice(
   // （読み直すと、別の保存に追い越されていても上書きしてしまう）。
   const expected = expectedRevision ?? before?.revision ?? 1;
   return withAuditLease(db, owner, async (db) => {
+    // リースを待つ間に別の保存が revision を進めていたら、ここで止める。
+    // 条件付き UPDATE のガードは revision=expected+1 と updated_at=now を見るため、
+    // 追い越した保存と同じミリ秒だとガードが一致し、UPDATE が効かないのに明細の
+    // 削除と監査 INSERT だけが実行されてしまう。リース内は書き込みが直列なので、
+    // ここで現在の版を確かめれば足りる。
+    const current = await getInvoice(db, owner, id);
+    if (!current || (current.revision ?? 1) !== expected || current.status !== 'draft') {
+      throw new InvoiceConflictError();
+    }
     const now = new Date().toISOString();
     const guard = updateGuard(id, owner, expected + 1, now);
     // 監査ログには実際に保存された status を残す（input.status は使わない）。
@@ -1600,7 +1622,7 @@ export async function markIssued(
   db: D1Database,
   owner: number,
   id: number,
-  snapshot: { hash: string; key: string; actor?: string | null },
+  snapshot: { hash: string; key: string; actor?: string | null; settings?: Settings },
   expectedRevision?: number | null,
   options: {
     requireDraft?: boolean;
@@ -1647,7 +1669,7 @@ export async function markIssued(
       const [updated] = await db.batch([
         db
           .prepare(
-            `UPDATE invoices SET status = 'issued', issued_at = ?, issued_by = ?, issued_hash = ?, issued_pdf_key = ?, updated_at = ?
+            `UPDATE invoices SET status = 'issued', issued_at = ?, issued_by = ?, issued_hash = ?, issued_pdf_key = ?, issued_settings_json = COALESCE(?, issued_settings_json), updated_at = ?
              WHERE id = ? AND owner_id = ? AND revision = ?${options.requireDraft === false ? '' : " AND status = 'draft'"}${hashGuard}`,
           )
           .bind(
@@ -1655,6 +1677,7 @@ export async function markIssued(
             snapshot.actor ?? null,
             snapshot.hash,
             snapshot.key,
+            snapshot.settings ? JSON.stringify(snapshot.settings) : null,
             at,
             id,
             owner,
