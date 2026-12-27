@@ -54,7 +54,8 @@ CREATE TABLE IF NOT EXISTS invoices (
   issued_at TEXT,
   issued_by TEXT,
   issued_hash TEXT,
-  issued_pdf_key TEXT
+  issued_pdf_key TEXT,
+  issued_settings_json TEXT
 );
 
 CREATE TABLE IF NOT EXISTS invoice_lines (
@@ -114,6 +115,9 @@ function addMissingColumns(db: DatabaseSync): void {
   }
   if (!invoiceColumns.some((entry) => entry.name === 'issued_pdf_key')) {
     db.exec('ALTER TABLE invoices ADD COLUMN issued_pdf_key TEXT');
+  }
+  if (!invoiceColumns.some((entry) => entry.name === 'issued_settings_json')) {
+    db.exec('ALTER TABLE invoices ADD COLUMN issued_settings_json TEXT');
   }
   const settingsColumns = db.prepare('PRAGMA table_info(settings)').all() as { name: string }[];
   if (!settingsColumns.some((entry) => entry.name === 'show_net_amount')) {

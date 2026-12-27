@@ -353,6 +353,8 @@ export async function updatePassword(
 
 /** この回数に達したら、期限が切れるまでログインを断る。 */
 export const MAX_LOGIN_FAILURES = 8;
+/** 同じ IP からの失敗の総上限（メールが違っても数える）。 */
+export const MAX_IP_FAILURES = 30;
 /** 失敗を数える窓。最後の失敗から15分。 */
 const FAILURE_WINDOW_MS = 15 * 60 * 1000;
 /** `login_failures.ip` に入れる値の最大長（IPv6 の最長が 45 文字）。 */
@@ -376,11 +378,19 @@ function failureKey(email: string, ip: string): { email: string; ip: string } {
  */
 export async function tooManyAttempts(db: D1Database, email: string, ip: string): Promise<boolean> {
   const key = failureKey(email, ip);
+  const now = Date.now();
   const row = await db
     .prepare('SELECT count FROM login_failures WHERE email = ? AND ip = ? AND expires_at > ?')
-    .bind(key.email, key.ip, Date.now())
+    .bind(key.email, key.ip, now)
     .first<{ count: number }>();
-  return (row?.count ?? 0) >= MAX_LOGIN_FAILURES;
+  if ((row?.count ?? 0) >= MAX_LOGIN_FAILURES) return true;
+  // IP 単位の総上限。既存の行（メール + IP）の件数を足し合わせるので、専用の表や行は増やさない。
+  // IP が上限に達したら 429 を返し、それ以上その IP の記録は増えない。
+  const total = await db
+    .prepare('SELECT COALESCE(SUM(count), 0) AS n FROM login_failures WHERE ip = ? AND expires_at > ?')
+    .bind(key.ip, now)
+    .first<{ n: number }>();
+  return (total?.n ?? 0) >= MAX_IP_FAILURES;
 }
 
 /**

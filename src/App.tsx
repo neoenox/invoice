@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
 import { api } from './api';
 import type { Route } from './routes';
 import { parseHash } from './routes';
@@ -12,6 +12,7 @@ import { PendingPage } from './pages/PendingPage';
 import { SignInPage } from './pages/SignInPage';
 import { SignUpPage } from './pages/SignUpPage';
 import { NewInvoiceRedirect } from './pages/NewInvoiceRedirect';
+import { createLeaveGuard } from './leave-guard';
 
 const NAV = [
   { hash: '#/invoices', label: '請求書', match: ['list', 'invoice', 'new'] },
@@ -91,6 +92,21 @@ export function App() {
     window.location.hash = hash;
   }, []);
 
+  // 編集画面の未保存の変更を、サイドバーで移動する前に保存し終える（保存失敗なら移動しない）。
+  const leaveGuardRef = useRef<ReturnType<typeof createLeaveGuard> | null>(null);
+  if (!leaveGuardRef.current) leaveGuardRef.current = createLeaveGuard();
+  const leaveGuard = leaveGuardRef.current;
+  const navigateFromSidebar = (hash: string) => {
+    void leaveGuard.navigate(() => {
+      window.location.hash = hash;
+    });
+  };
+  const onLinkClick = (hash: string) => (event: ReactMouseEvent<HTMLAnchorElement>) => {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    navigateFromSidebar(hash);
+  };
+
   if (auth.phase === 'loading') {
     return <div className="auth-wrap muted">読み込み中…</div>;
   }
@@ -125,13 +141,14 @@ export function App() {
               key={item.hash}
               href={item.hash}
               className={item.match.includes(route.name) ? 'active' : ''}
+              onClick={onLinkClick(item.hash)}
             >
               {item.label}
             </a>
           ))}
         </nav>
         <div className="sidebar-foot">
-          <a className="sidebar-user" href="#/account" title="アカウント設定">
+          <a className="sidebar-user" href="#/account" title="アカウント設定" onClick={onLinkClick('#/account')}>
             <span className="avatar">{auth.email.slice(0, 1)}</span>
             <span className="who">{auth.email}</span>
           </a>
@@ -149,7 +166,9 @@ export function App() {
       <main className={isEditor ? 'main main-editor' : 'main'}>
         {route.name === 'list' && <InvoiceListPage go={go} />}
         {route.name === 'new' && <NewInvoiceRedirect go={go} />}
-        {route.name === 'invoice' && <InvoiceEditorPage key={route.id} id={route.id} />}
+        {route.name === 'invoice' && (
+          <InvoiceEditorPage key={route.id} id={route.id} registerLeaveGuard={leaveGuard.register} />
+        )}
         {route.name === 'customers' && <CustomersPage />}
         {route.name === 'items' && <ItemsPage />}
         {route.name === 'settings' && <SettingsPage />}

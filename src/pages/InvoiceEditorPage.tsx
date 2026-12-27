@@ -51,7 +51,14 @@ function SaveState({ state, savedAt, unsaved }: { state: string; savedAt: string
   );
 }
 
-export function InvoiceEditorPage({ id }: { id: number }) {
+export function InvoiceEditorPage({
+  id,
+  registerLeaveGuard,
+}: {
+  id: number;
+  /** サイドバーで移動する前に呼ばれる。保存が済んだら true、失敗したら false。 */
+  registerLeaveGuard: (handler: (() => Promise<boolean>) | null) => void;
+}) {
   const [draft, setDraft] = useState<Draft | null>(null);
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [items, setItems] = useState<Item[]>([]);
@@ -184,6 +191,16 @@ export function InvoiceEditorPage({ id }: { id: number }) {
     },
     [saveQueue],
   );
+
+  // サイドバーで移動するときは、自動保存の待ちを待たずにここで保存を確定する。
+  useEffect(() => {
+    registerLeaveGuard(async () => {
+      if (draftRef.current?.status === 'issued') return true;
+      if (!unsaved && saveState !== 'error' && saveState !== 'invalid') return true;
+      return saveLatest();
+    });
+    return () => registerLeaveGuard(null);
+  }, [registerLeaveGuard, saveLatest, unsaved, saveState]);
 
   useEffect(() => {
     if (!draft) return;

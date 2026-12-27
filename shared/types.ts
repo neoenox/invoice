@@ -75,6 +75,8 @@ export interface Invoice extends InvoiceInput {
   issued_by?: string | null;
   issued_hash?: string | null;
   issued_pdf_key?: string | null;
+  /** 発行時点の会社情報・振込先など。発行済み Excel の固定に使う。未発行や旧データは null/未定義。 */
+  issued_settings?: Settings | null;
 }
 
 /** 一覧の1ページ分（issue #112）。 */

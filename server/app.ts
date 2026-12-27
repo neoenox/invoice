@@ -277,7 +277,11 @@ export function createApp(dataDir: string): AppContext {
     const invoice = getInvoice(db, int(req.params.id));
     if (!invoice) return res.status(404).json({ error: '請求書が見つかりません' });
 
-    const body = createStyledXlsx(invoiceXlsxSpec(invoice, getSettings(db)), '請求書');
+    const currentSettings = getSettings(db);
+    // 発行済みは発行時点の会社情報・振込先で固定する（PDF と同じ）。下書きは現在の設定を使う。
+    const settings =
+      invoice.status === 'issued' && invoice.issued_settings ? invoice.issued_settings : currentSettings;
+    const body = createStyledXlsx(invoiceXlsxSpec(invoice, settings), '請求書');
     const fileName = safeFileName(`請求書_${invoice.number}_${invoice.customer.name}.xlsx`);
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader(
@@ -369,7 +373,7 @@ export function createApp(dataDir: string): AppContext {
       }
     }
 
-    const html = renderInvoiceHtml(invoice, getSettings(db));
+    const html = renderInvoiceHtml(invoice, pdfSettings);
     // ホストは localOnlyGuard で検証済みだが、<base href> へ渡す前に二重に固定する。
     const baseUrl = `http://${String(req.get('host'))}`;
     const pdf = await renderPdf(html, baseUrl);
@@ -381,7 +385,7 @@ export function createApp(dataDir: string): AppContext {
     try {
       // 描画前に読んだ revision を渡す。描画中に更新されていたら発行しない（VULN-01）。
       // 通常発行は「下書きのときだけ」を条件にし、同じ下書きの二重発行を片方だけにする。
-      markIssuedLocal(db, id, { hash, key }, invoice.revision ?? 1, {
+      markIssuedLocal(db, id, { hash, key, settings: pdfSettings }, invoice.revision ?? 1, {
         requireDraft: invoice.status !== 'issued' && !reissue,
         // 発行済みの再発行は、描画前に読んだ issued_hash から変わっていないことも条件にする。
         expectedIssuedHash: invoice.status === 'issued' ? (invoice.issued_hash ?? null) : undefined,

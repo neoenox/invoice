@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import type { D1Database } from '@cloudflare/workers-types';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Env } from '../worker/env';
-import { MAX_LOGIN_FAILURES, createFirstAdmin } from '../worker/users';
+import { MAX_IP_FAILURES, MAX_LOGIN_FAILURES, createFirstAdmin } from '../worker/users';
 import { app } from '../worker/worker';
 
 /**
@@ -192,6 +192,31 @@ describe('ログイン失敗の回数制限はメール + IP 単位（#120）', 
     expect(
       db.prepare("SELECT COUNT(*) AS n FROM login_failures WHERE email = 'old@example.com'").get(),
     ).toEqual({ n: 0 });
+  });
+
+  it('同じ IP から15分で30回失敗したら、別のメールでも 429 にする（IP 単位の総上限）', async () => {
+    const env = testEnv();
+    // 1メールあたりの上限（8回）には達しないよう、複数のメールに分けて30回失敗させる。
+    const emails = ['a@example.com', 'b@example.com', 'c@example.com', 'd@example.com', 'e@example.com'];
+    for (let attempt = 0; attempt < MAX_IP_FAILURES - 1; attempt += 1) {
+      const response = await login(env, 'wrong-password', { ip: ATTACKER_IP, email: emails[attempt % emails.length]! });
+      expect(response.status).toBe(401);
+    }
+    // 30回目までは失敗として数える（まだ 429 にしない）。
+    expect(
+      (await login(env, 'wrong-password', { ip: ATTACKER_IP, email: 'last@example.com' })).status,
+    ).toBe(401);
+    const rowsAfterLimit = failureRows().length;
+
+    // 31回目は別のメールでも 429。正しいパスワードでもその IP からは通さない。
+    expect(
+      (await login(env, 'wrong-password', { ip: ATTACKER_IP, email: 'another@example.com' })).status,
+    ).toBe(429);
+    expect((await login(env, ADMIN_PASSWORD, { ip: ATTACKER_IP })).status).toBe(429);
+    // 上限に達した後は、別メールの行を増やさない（記録が膨らまない）。
+    expect(failureRows().length).toBe(rowsAfterLimit);
+    // 別の IP は影響を受けない。
+    expect((await login(env, ADMIN_PASSWORD, { ip: OWNER_IP })).status).toBe(200);
   });
 
   it('IP ごとに独立して数える（別 IP の失敗は混ざらない）', async () => {

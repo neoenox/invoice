@@ -34,6 +34,7 @@ interface InvoiceRow {
   issued_by: string | null;
   issued_hash: string | null;
   issued_pdf_key: string | null;
+  issued_settings_json: string | null;
 }
 
 interface LineRow {
@@ -392,6 +393,17 @@ function toLine(row: LineRow): InvoiceLine {
   };
 }
 
+function parseIssuedSettings(raw: string | null | undefined): Settings | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<Settings> | null;
+    if (!parsed || typeof parsed !== 'object') return null;
+    return { ...EMPTY_SETTINGS, ...parsed };
+  } catch {
+    return null;
+  }
+}
+
 function toInvoice(row: InvoiceRow, lines: InvoiceLine[]): Invoice {
   return {
     id: row.id,
@@ -410,6 +422,7 @@ function toInvoice(row: InvoiceRow, lines: InvoiceLine[]): Invoice {
     issued_by: row.issued_by ?? null,
     issued_hash: row.issued_hash ?? null,
     issued_pdf_key: row.issued_pdf_key ?? null,
+    issued_settings: parseIssuedSettings(row.issued_settings_json),
   };
 }
 
@@ -1609,7 +1622,7 @@ export async function markIssued(
   db: D1Database,
   owner: number,
   id: number,
-  snapshot: { hash: string; key: string; actor?: string | null },
+  snapshot: { hash: string; key: string; actor?: string | null; settings?: Settings },
   expectedRevision?: number | null,
   options: {
     requireDraft?: boolean;
@@ -1656,7 +1669,7 @@ export async function markIssued(
       const [updated] = await db.batch([
         db
           .prepare(
-            `UPDATE invoices SET status = 'issued', issued_at = ?, issued_by = ?, issued_hash = ?, issued_pdf_key = ?, updated_at = ?
+            `UPDATE invoices SET status = 'issued', issued_at = ?, issued_by = ?, issued_hash = ?, issued_pdf_key = ?, issued_settings_json = COALESCE(?, issued_settings_json), updated_at = ?
              WHERE id = ? AND owner_id = ? AND revision = ?${options.requireDraft === false ? '' : " AND status = 'draft'"}${hashGuard}`,
           )
           .bind(
@@ -1664,6 +1677,7 @@ export async function markIssued(
             snapshot.actor ?? null,
             snapshot.hash,
             snapshot.key,
+            snapshot.settings ? JSON.stringify(snapshot.settings) : null,
             at,
             id,
             owner,

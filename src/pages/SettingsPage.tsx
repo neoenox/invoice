@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { Settings } from '../../shared/types';
 import { api } from '../api';
+import { imageSizeError } from '../image-limit';
 
 type EditableKey = 'company_name' | 'address' | 'tel' | 'email' | 'registration_no' | 'bank_info' | 'default_note';
 
@@ -77,12 +78,10 @@ export function SettingsPage() {
 
   const readImage = (file: File | undefined, target: 'logo' | 'hanko') => {
     if (!file) return;
-    if (!/^image\/(png|jpeg)$/.test(file.type)) {
-      setError('PNGまたはJPEGの画像を選択してください');
-      return;
-    }
-    if (file.size > 4 * 1024 * 1024) {
-      setError('画像は4MB以下にしてください');
+    const problem = imageSizeError(file);
+    if (problem) {
+      setError(problem);
+      setMessage('');
       return;
     }
     const reader = new FileReader();
@@ -203,7 +202,7 @@ export function SettingsPage() {
         <h2>ロゴ・印影</h2>
         <div className="form-row">
           <div className="field grow">
-            <span>ロゴ（PNG/JPEG、任意）</span>
+            <span>ロゴ（PNG/JPEG、200KB以下）</span>
             <div className="asset-row">
               {logoSrc ? <img className="asset-preview" src={logoSrc} alt="ロゴ" /> : <div className="asset-empty">未設定</div>}
               <input
@@ -227,7 +226,7 @@ export function SettingsPage() {
             </div>
           </div>
           <div className="field grow">
-            <span>印影（透過PNG推奨）</span>
+            <span>印影（透過PNG推奨、200KB以下）</span>
             <div className="asset-row">
               {hankoSrc ? <img className="asset-preview" src={hankoSrc} alt="印影" /> : <div className="asset-empty">未設定</div>}
               <input

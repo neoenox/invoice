@@ -20,6 +20,7 @@ interface InvoiceRow {
   issued_by: string | null;
   issued_hash: string | null;
   issued_pdf_key: string | null;
+  issued_settings_json: string | null;
 }
 
 interface LineRow {
@@ -180,6 +181,28 @@ function toLine(row: LineRow): InvoiceLine {
   };
 }
 
+function parseIssuedSettings(raw: string | null | undefined): Settings | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<Settings> | null;
+    if (!parsed || typeof parsed !== 'object') return null;
+    return {
+      company_name: typeof parsed.company_name === 'string' ? parsed.company_name : '',
+      address: typeof parsed.address === 'string' ? parsed.address : '',
+      tel: typeof parsed.tel === 'string' ? parsed.tel : '',
+      email: typeof parsed.email === 'string' ? parsed.email : '',
+      registration_no: typeof parsed.registration_no === 'string' ? parsed.registration_no : '',
+      bank_info: typeof parsed.bank_info === 'string' ? parsed.bank_info : '',
+      default_note: typeof parsed.default_note === 'string' ? parsed.default_note : '',
+      show_net_amount: parsed.show_net_amount === 1 ? 1 : 0,
+      logo_file: parsed.logo_file ?? null,
+      hanko_file: parsed.hanko_file ?? null,
+    };
+  } catch {
+    return null;
+  }
+}
+
 function toInvoice(row: InvoiceRow, lines: InvoiceLine[]): Invoice {
   return {
     id: row.id,
@@ -197,6 +220,7 @@ function toInvoice(row: InvoiceRow, lines: InvoiceLine[]): Invoice {
     issued_by: row.issued_by ?? null,
     issued_hash: row.issued_hash ?? null,
     issued_pdf_key: row.issued_pdf_key ?? null,
+    issued_settings: parseIssuedSettings(row.issued_settings_json),
     totals: computeTotals(lines),
   };
 }
@@ -412,6 +436,7 @@ export interface IssuedSnapshot {
   hash: string;
   key: string;
   actor?: string | null;
+  settings?: Settings;
 }
 
 /**
@@ -442,11 +467,20 @@ export function markIssuedLocal(
       : options.expectedIssuedHash === null
         ? ' AND issued_hash IS NULL'
         : ' AND issued_hash = ?';
-  const params: (string | number | null)[] = [at, snapshot.actor ?? null, snapshot.hash, snapshot.key, at, id, expected];
+  const params: (string | number | null)[] = [
+    at,
+    snapshot.actor ?? null,
+    snapshot.hash,
+    snapshot.key,
+    snapshot.settings ? JSON.stringify(snapshot.settings) : null,
+    at,
+    id,
+    expected,
+  ];
   if (hashGuard.endsWith('?')) params.push(options.expectedIssuedHash as string);
   const result = db
     .prepare(
-      `UPDATE invoices SET status = 'issued', issued_at = ?, issued_by = ?, issued_hash = ?, issued_pdf_key = ?, updated_at = ?
+      `UPDATE invoices SET status = 'issued', issued_at = ?, issued_by = ?, issued_hash = ?, issued_pdf_key = ?, issued_settings_json = COALESCE(?, issued_settings_json), updated_at = ?
        WHERE id = ? AND revision = ?${requireDraft ? " AND status = 'draft'" : ''}${hashGuard}`,
     )
     .run(...params);
