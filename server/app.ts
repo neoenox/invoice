@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import type { DatabaseSync } from 'node:sqlite';
 import { formatQuantity, todayISO } from '../shared/calc';
-import { invoiceXlsxSpec } from '../shared/invoice-xlsx';
+import { invoiceTemplateXlsxSpec, invoiceXlsxSpec } from '../shared/invoice-xlsx';
 import type { Settings } from '../shared/types';
 import { createStyledXlsx, createXlsx } from '../shared/xlsx';
 import type { XlsxCell } from '../shared/xlsx';
@@ -279,6 +279,19 @@ export function createApp(dataDir: string): AppContext {
     res.setHeader(
       'Content-Disposition',
       `attachment; filename="invoices-${stamp}.xlsx"; filename*=UTF-8''${encodeURIComponent(`請求書一覧_${stamp}.xlsx`)}`,
+    );
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Content-Length', String(body.length));
+    res.end(Buffer.from(body));
+  });
+
+  /** 請求書テンプレート（空の請求書）の「Excel」。帳票と同じレイアウトに現在の設定を入れて返す。 */
+  app.get('/api/invoices/template.xlsx', (_req, res) => {
+    const body = createStyledXlsx(invoiceTemplateXlsxSpec(getSettings(db)), '請求書テンプレート');
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="invoice-template.xlsx"; filename*=UTF-8''${encodeURIComponent('請求書テンプレート.xlsx')}`,
     );
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Content-Length', String(body.length));

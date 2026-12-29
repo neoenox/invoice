@@ -211,6 +211,60 @@ describe('GET /api/invoices/export.xlsx', () => {
  *
  * 一覧の `.xlsx` と同じく無圧縮なので、応答バイト列にシート XML がそのまま現れる。
  */
+describe('GET /api/invoices/template.xlsx', () => {
+  it('帳票レイアウトの空テンプレートを返し、設定（発行元・振込先・備考）が入る', async () => {
+    const saved = await call('PUT', '/api/settings', {
+      company_name: '自社株式会社',
+      address: '東京都渋谷区1-2-3',
+      tel: '03-1234-5678',
+      registration_no: 'T1234567890122',
+      bank_info: 'みずほ銀行 本店 普通 1234567',
+      default_note: 'お世話になっております。',
+    });
+    expect(saved.status).toBe(200);
+
+    const response = await call('GET', '/api/invoices/template.xlsx');
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Content-Type')).toBe(XLSX_TYPE);
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    expect(decodeURIComponent(response.headers.get('Content-Disposition') ?? '')).toBe(
+      "attachment; filename=\"invoice-template.xlsx\"; filename*=UTF-8''請求書テンプレート.xlsx",
+    );
+
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    expect([...bytes.subarray(0, 4)]).toEqual([0x50, 0x4b, 0x03, 0x04]);
+    const sheet = new TextDecoder().decode(bytes);
+
+    expect(sheet).toContain('name="請求書テンプレート"');
+    expect(sheet).toContain('<t xml:space="preserve">請 求 書</t>');
+    expect(sheet).toContain('<t xml:space="preserve">請求書番号</t>');
+    expect(sheet).toContain('<t xml:space="preserve">自社株式会社</t>');
+    expect(sheet).toContain('<t xml:space="preserve">登録番号：T1234567890122</t>');
+    expect(sheet).toContain('<t xml:space="preserve">単価（税抜）</t>');
+    expect(sheet).toContain('<t xml:space="preserve">金額（税抜）</t>');
+    expect(sheet).toContain('<t xml:space="preserve">金額（税込）</t>');
+    // 明細は空行（13〜22行目）。
+    expect(sheet).toMatch(/<c r="B13" s="\d+"\/>/);
+    expect(sheet).toContain('<c r="A13" s="');
+    // 備考・振込先と合計欄。
+    expect(sheet).toContain('<t xml:space="preserve">備考</t>');
+    expect(sheet).toContain('<t xml:space="preserve">お世話になっております。</t>');
+    expect(sheet).toContain('<t xml:space="preserve">お振込先</t>');
+    expect(sheet).toContain('<t xml:space="preserve">みずほ銀行 本店 普通 1234567</t>');
+    expect(sheet).toContain('<t xml:space="preserve">小計</t>');
+    expect(sheet).toContain('<t xml:space="preserve">合計（税込）</t>');
+    // 帳票と同じ印刷設定・スタイル。
+    expect(sheet).toContain('<pageSetup paperSize="9" orientation="portrait" fitToWidth="1" fitToHeight="0"/>');
+    expect(sheet).toContain('<oddFooter>&amp;R&amp;P / &amp;N</oddFooter>');
+    expect(sheet).toContain('<numFmt numFmtId="164" formatCode="¥#,##0"/>');
+  });
+
+  it('未ログインは 401', async () => {
+    const response = await app.request('https://invoice.example.com/api/invoices/template.xlsx', {}, testEnv());
+    expect(response.status).toBe(401);
+  });
+});
+
 describe('GET /api/invoices/:id/xlsx', () => {
   it('帳票レイアウトのシートを返し、宛先と明細・小計・消費税・合計が入る', async () => {
     const saved = await call('PUT', '/api/settings', {

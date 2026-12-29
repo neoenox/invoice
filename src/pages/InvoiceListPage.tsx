@@ -22,6 +22,7 @@ export function InvoiceListPage({ go }: { go: (hash: string) => void }) {
   const [message, setMessage] = useState('');
   const [loading, setLoading] = useState(true);
   const [exporting, setExporting] = useState(false);
+  const [templateExporting, setTemplateExporting] = useState(false);
 
   // 検索条件が変わったら1ページ目に戻す。
   useEffect(() => {
@@ -104,6 +105,20 @@ export function InvoiceListPage({ go }: { go: (hash: string) => void }) {
     }
   };
 
+  /** 請求書テンプレート（空の請求書）を Excel で落とす。現在の設定が入る。 */
+  const downloadTemplate = async () => {
+    setError('');
+    setTemplateExporting(true);
+    try {
+      const { blob, filename } = await api.downloadInvoiceTemplateXlsx();
+      downloadBlob(blob, filename);
+    } catch (cause) {
+      setError((cause as Error).message);
+    } finally {
+      setTemplateExporting(false);
+    }
+  };
+
   const exportXlsx = async () => {
     setError('');
     setExporting(true);
@@ -134,6 +149,15 @@ export function InvoiceListPage({ go }: { go: (hash: string) => void }) {
           </p>
         </div>
         <div className="head-actions">
+          <button
+            type="button"
+            className="btn"
+            onClick={() => void downloadTemplate()}
+            disabled={templateExporting}
+            title="請求書テンプレートを Excel でダウンロード"
+          >
+            {templateExporting ? '出力中…' : 'テンプレート（Excel）'}
+          </button>
           <button type="button" className="btn" onClick={() => void exportXlsx()} disabled={exporting || !rows.length}>
             {exporting ? '出力中…' : 'Excel出力'}
           </button>
