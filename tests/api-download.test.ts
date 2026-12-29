@@ -52,7 +52,8 @@ describe('ダウンロードのエラー処理', () => {
 
     await expect(api.exportInvoicesXlsx('', '')).rejects.toMatchObject({ status: 401 });
     await expect(api.downloadInvoiceXlsx(1)).rejects.toMatchObject({ status: 401 });
-    expect(events.filter((type) => type === 'invoice:unauthorized')).toHaveLength(2);
+    await expect(api.downloadInvoiceTemplateXlsx()).rejects.toMatchObject({ status: 401 });
+    expect(events.filter((type) => type === 'invoice:unauthorized')).toHaveLength(3);
   });
 
   it('401 以外は合図を出さない（404 はメッセージ付きの ApiError）', async () => {
@@ -87,5 +88,6 @@ describe('ダウンロードのエラー処理', () => {
 
     expect((await api.downloadInvoiceXlsx(1)).filename).toBe('invoice.xlsx');
     expect((await api.exportInvoicesXlsx('', '')).filename).toBe('invoices.xlsx');
+    expect((await api.downloadInvoiceTemplateXlsx()).filename).toBe('invoice-template.xlsx');
   });
 });

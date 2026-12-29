@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { formatQuantity, todayISO } from '../shared/calc';
 import { csvCell } from '../shared/csv';
-import { invoiceXlsxSpec } from '../shared/invoice-xlsx';
+import { invoiceTemplateXlsxSpec, invoiceXlsxSpec } from '../shared/invoice-xlsx';
 import type { Settings } from '../shared/types';
 import { createStyledXlsx, createXlsx } from '../shared/xlsx';
 import type { XlsxCell } from '../shared/xlsx';
@@ -904,6 +904,22 @@ app.get('/api/invoices/export.xlsx', async (c) => {
     headers: {
       'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
       'Content-Disposition': `attachment; filename="invoices-${stamp}.xlsx"; filename*=UTF-8''${encodeURIComponent(`請求書一覧_${stamp}.xlsx`)}`,
+      'Cache-Control': 'no-store',
+    },
+  });
+});
+
+/** 請求書テンプレート（空の請求書）の「Excel」。帳票と同じレイアウトに現在の設定を入れて返す。 */
+app.get('/api/invoices/template.xlsx', async (c) => {
+  const owner = await accountUserId(c);
+  if (!owner) return c.json({ error: 'ログインが必要です' }, 401);
+
+  const settings = await repo.getSettings(c.env.DB, owner);
+  const body = createStyledXlsx(invoiceTemplateXlsxSpec(settings), '請求書テンプレート');
+  return new Response(body, {
+    headers: {
+      'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'Content-Disposition': `attachment; filename="invoice-template.xlsx"; filename*=UTF-8''${encodeURIComponent('請求書テンプレート.xlsx')}`,
       'Cache-Control': 'no-store',
     },
   });

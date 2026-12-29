@@ -150,6 +150,240 @@ function detailRow(line: InvoiceLine, index: number): SheetRow {
   ];
 }
 
+/** テンプレートに置く空の明細行の数。PDF の帳票と同じ見出し・罫線で、そのまま入力できる。 */
+const TEMPLATE_LINES = 10;
+
+/** テンプレートの1行。値は空のまま、罫線・表示形式・しま模様は請求書の明細と同じにする。 */
+function templateLineRow(index: number): SheetRow {
+  const shaded = index % 2 === 1;
+  const withStripe = (style: CellStyle): CellStyle => (shaded ? { ...style, fill: STRIPE } : style);
+  return [
+    styled(index + 1, withStripe(DETAIL_NO)),
+    styled(null, withStripe(DETAIL_NAME)),
+    styled(null, withStripe(DETAIL_QTY)),
+    styled(null, withStripe(DETAIL_UNIT)),
+    styled(null, withStripe(DETAIL_MONEY)),
+    styled(null, withStripe(DETAIL_MONEY)),
+    styled(null, withStripe(DETAIL_RATE)),
+    styled(null, withStripe(DETAIL_MONEY)),
+  ];
+}
+
+/**
+ * 請求書テンプレート（空の請求書）の Excel を、PDF 帳票（`server/template.ts`）と同じ
+ * 構成の A4 1枚に組む。発行元・登録番号・振込先・備考の初期値は設定から入れ、
+ * 請求書番号・日付・宛先・明細は空のまま残す（Excel でそのまま入力できる）。
+ */
+export function invoiceTemplateXlsxSpec(settings: Settings, lineCount = TEMPLATE_LINES): SheetSpec {
+  const rows: SheetRow[] = [];
+  const rowHeights: (number | undefined)[] = [];
+  const merges: string[] = [];
+
+  // 1〜3行目: タイトルと請求書番号・発行日・支払期限（値は空のまま）。
+  rows.push([
+    styled('請 求 書', TITLE),
+    null,
+    null,
+    null,
+    styled('請求書番号', META_LABEL),
+    styled(null, META_VALUE),
+    null,
+    null,
+  ]);
+  rowHeights.push(34);
+  merges.push('A1:D1', 'F1:H1');
+
+  rows.push([
+    styled('INVOICE', TITLE_EN),
+    null,
+    null,
+    null,
+    styled('発行日', META_LABEL),
+    styled(null, META_VALUE),
+    null,
+    null,
+  ]);
+  rowHeights.push(15);
+  merges.push('A2:D2', 'F2:H2');
+
+  rows.push([
+    null,
+    null,
+    null,
+    null,
+    styled('支払期限', META_LABEL),
+    styled(null, META_VALUE),
+    null,
+    null,
+  ]);
+  rowHeights.push(15);
+  merges.push('F3:H3');
+
+  rows.push([]);
+  rowHeights.push(12);
+
+  // 5〜8行目: 左が宛先（空）、右が発行元（設定の内容）。
+  rows.push([
+    styled(null, TO_NAME),
+    null,
+    null,
+    null,
+    null,
+    null,
+    styled(settings.company_name, FROM_NAME),
+    null,
+  ]);
+  rowHeights.push(24);
+  merges.push('A5:F5', 'G5:H5');
+
+  rows.push([
+    styled(null, TO_LINE),
+    null,
+    null,
+    null,
+    null,
+    null,
+    styled(settings.address, FROM_LINE),
+    null,
+  ]);
+  rowHeights.push(14);
+  merges.push('A6:F6', 'G6:H6');
+
+  rows.push([
+    styled(null, TO_LINE),
+    null,
+    null,
+    null,
+    null,
+    null,
+    styled(settings.tel ? `TEL ${settings.tel}` : '', FROM_LINE),
+    null,
+  ]);
+  rowHeights.push(14);
+  merges.push('A7:F7', 'G7:H7');
+
+  rows.push([
+    styled(null, TO_LINE),
+    null,
+    null,
+    null,
+    null,
+    null,
+    // 登録番号が無ければ何も出さない（issue #151）。
+    styled(settings.registration_no ? `登録番号：${settings.registration_no}` : '', FROM_LINE),
+    null,
+  ]);
+  rowHeights.push(14);
+  merges.push('A8:F8', 'G8:H8');
+
+  rows.push([]);
+  rowHeights.push(14);
+
+  // 10行目: ご請求金額。金額は 0 で置き、税抜併記の設定なら「税抜 ¥0」を添える。
+  const bandCell = (value: XlsxCell, extra: CellStyle = {}): StyledCell =>
+    styled(value, { fill: BAND, border: AMOUNT_BAND, valign: 'center', ...extra });
+  rows.push([
+    bandCell('ご請求金額', { font: { size: 10, color: MUTED }, align: 'left' }),
+    bandCell(null),
+    bandCell(null),
+    bandCell(settings.show_net_amount ? '（税込）税抜 ¥0' : '（税込）', {
+      font: { size: 8, color: FAINT },
+      align: 'right',
+    }),
+    bandCell(null),
+    bandCell(null),
+    bandCell(0, { font: { bold: true, size: 18 }, align: 'right', numFmt: MONEY_FORMAT }),
+    bandCell(null),
+  ]);
+  rowHeights.push(30);
+  merges.push('A10:C10', 'D10:F10', 'G10:H10');
+
+  rows.push([]);
+  rowHeights.push(8);
+
+  // 12行目: 明細の見出し。
+  rows.push([
+    styled('No', HEADER),
+    styled('品目', HEADER_LEFT),
+    styled('数量', HEADER),
+    styled('単位', HEADER),
+    styled('単価（税抜）', HEADER),
+    styled('金額（税抜）', HEADER),
+    styled('税率', HEADER),
+    styled('金額（税込）', HEADER),
+  ]);
+  rowHeights.push(18);
+
+  // 13行目から空の明細行。
+  for (let index = 0; index < lineCount; index += 1) {
+    rows.push(templateLineRow(index));
+    rowHeights.push(18);
+  }
+
+  rows.push([]);
+  rowHeights.push(8);
+
+  // 右に小計・合計（金額は 0）、左に備考・振込先（設定の初期値）。
+  const rightRows = [
+    { label: styled('小計', TOTAL_LABEL), value: styled(0, TOTAL_VALUE), height: 18 },
+    { label: styled('合計（税込）', GRAND_LABEL), value: styled(0, GRAND_VALUE), height: 24 },
+  ];
+
+  const leftRows: { cell: StyledCell; merge: boolean; height: number }[] = [];
+  if (settings.default_note) {
+    leftRows.push({ cell: styled('備考', SIDE_HEADING), merge: true, height: 15 });
+    leftRows.push({
+      cell: styled(settings.default_note, SIDE_BODY),
+      merge: true,
+      height: wrappedHeight(settings.default_note, NOTE_WIDTH, 15, 12),
+    });
+  }
+  if (settings.bank_info) {
+    if (leftRows.length > 0) leftRows.push({ cell: styled(null), merge: false, height: 8 });
+    leftRows.push({ cell: styled('お振込先', SIDE_HEADING), merge: true, height: 15 });
+    leftRows.push({
+      cell: styled(settings.bank_info, SIDE_BODY),
+      merge: true,
+      height: wrappedHeight(settings.bank_info, NOTE_WIDTH, 15, 12),
+    });
+  }
+
+  const blockCount = Math.max(leftRows.length, rightRows.length);
+  for (let index = 0; index < blockCount; index += 1) {
+    const left = leftRows[index];
+    const right = rightRows[index];
+    const rowNumber = rows.length + 1;
+    rows.push([
+      left ? left.cell : null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      right ? right.label : null,
+      right ? right.value : null,
+    ]);
+    if (left?.merge) merges.push(`A${rowNumber}:F${rowNumber}`);
+    const height = Math.max(left?.height ?? 0, right?.height ?? 0);
+    rowHeights.push(height > 0 ? height : undefined);
+  }
+
+  return {
+    rows,
+    columnWidths: [...COLUMN_WIDTHS],
+    rowHeights,
+    merges,
+    page: {
+      paperSize: 9,
+      orientation: 'portrait',
+      margins: { top: 0.59, right: 0.59, bottom: 0.59, left: 0.59 },
+      fitToWidth: true,
+      centerHorizontally: true,
+      footer: '&R&P / &N',
+    },
+  };
+}
+
 export function invoiceXlsxSpec(invoice: Invoice, settings: Settings): SheetSpec {
   const customer = invoice.customer;
   const totals = computeTotals(invoice.lines);

@@ -214,6 +214,10 @@ export const api = {
     return downloadResponse(await fetch(`/api/invoices/export.xlsx${suffix ? `?${suffix}` : ''}`), 'invoices.xlsx');
   },
 
+  /** 請求書テンプレート（空の請求書）の「Excel」。現在の設定を入れた帳票レイアウトを返す。 */
+  downloadInvoiceTemplateXlsx: async (): Promise<{ blob: Blob; filename: string }> =>
+    downloadResponse(await fetch('/api/invoices/template.xlsx'), 'invoice-template.xlsx'),
+
   /** 請求書1件の「Excel」。一覧の Excel と違って帳票1枚分の表を返す。 */
   downloadInvoiceXlsx: async (id: number): Promise<{ blob: Blob; filename: string }> =>
     downloadResponse(await fetch(`/api/invoices/${id}/xlsx`), 'invoice.xlsx'),
