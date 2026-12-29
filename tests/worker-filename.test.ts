@@ -133,6 +133,24 @@ describe('出力ファイル名のサロゲートペア', () => {
     expect(response.headers.get('content-disposition')).toContain('filename');
   });
 
+  it('日本語の請求書番号でも Excel が 500 にならず、filename= は ASCII になる', async () => {
+    const created = (await (await call('POST', '/api/invoices')).json()) as Invoice;
+    const saved = await call('PUT', `/api/invoices/${created.id}`, {
+      number: '第1号',
+      issue_date: '2026-12-08',
+      customer: { name: '株式会社テスト', honorific: '御中' },
+      lines: [{ name: '作業', quantity_milli: 1000, unit: '式', unit_price: 10000, tax_rate: 10 }],
+    });
+    expect(saved.status).toBe(200);
+
+    const response = await call('GET', `/api/invoices/${created.id}/xlsx`);
+    expect(response.status).toBe(200);
+    const disposition = response.headers.get('content-disposition') ?? '';
+    const fallback = /filename="([^"]*)"/.exec(disposition)?.[1] ?? '';
+    expect(fallback).toMatch(/^[\x20-\x7e]+$/);
+    expect(disposition).toContain(encodeURIComponent('請求書_第1号_株式会社テスト.xlsx'));
+  });
+
   it('上限で切るときにサロゲートペアを分断せず、孤立サロゲートも残さない', () => {
     expect(str(`${'あ'.repeat(199)}😀`, 200)).toBe('あ'.repeat(199));
     expect(str('\ud83d', 200)).toBe('\uFFFD');

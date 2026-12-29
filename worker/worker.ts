@@ -65,6 +65,15 @@ function safeFileName(value: string): string {
   return last >= 0xd800 && last <= 0xdbff ? sliced.slice(0, -1) : sliced;
 }
 
+/**
+ * Content-Disposition の `filename=` に置ける ASCII だけの名前。
+ * ヘッダ値は ASCII しか置けないので、日本語の請求書番号などをそのまま入れると
+ * 応答を作る時点で例外になり 500 になる。日本語の名前は `filename*`（UTF-8）で送る。
+ */
+function asciiFileName(value: string): string {
+  return safeFileName(value).replace(/[^\x20-\x7e]/g, '_') || 'invoice';
+}
+
 /** ブラウザの通常のフォーム送信で来たか（パスワード保存を促すため、こちらは303で返す）。 */
 function isFormPost(c: Context<{ Bindings: Env }>): boolean {
   return (c.req.header('content-type') ?? '').includes('application/x-www-form-urlencoded');
@@ -792,9 +801,17 @@ app.post('/api/invoices', async (c) => {
 });
 
 app.post('/api/invoices/preview', async (c) => {
-  const draft = normalizeInvoice(await readJson(c));
+  const raw = await readJson(c);
+  const draft = normalizeInvoice(raw);
   if (!draft.number) draft.number = '（未採番）';
-  const settings = await repo.getSettings(c.env.DB, (await accountUserId(c))!);
+  const owner = (await accountUserId(c))!;
+  let settings = await repo.getSettings(c.env.DB, owner);
+  // 発行済みの編集画面は、発行時の会社情報・振込先でプレビューする（PDF/Excel と揃える）。
+  const invoiceId = raw.invoice_id == null ? null : int(raw.invoice_id, -1);
+  if (invoiceId != null && invoiceId > 0) {
+    const invoice = await repo.getInvoice(c.env.DB, owner, invoiceId);
+    if (invoice?.status === 'issued' && invoice.issued_settings) settings = invoice.issued_settings;
+  }
   const base = fontBase(c.env);
   return c.json({
     html: renderInvoiceHtml(draft, settings, { fontHref: base ? `${base}/noto.css` : undefined }),
@@ -908,7 +925,7 @@ app.get('/api/invoices/:id/xlsx', async (c) => {
   return new Response(body, {
     headers: {
       'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-      'Content-Disposition': `attachment; filename="invoice-${safeFileName(invoice.number)}.xlsx"; filename*=UTF-8''${encodeURIComponent(fileName)}`,
+      'Content-Disposition': `attachment; filename="invoice-${asciiFileName(invoice.number)}.xlsx"; filename*=UTF-8''${encodeURIComponent(fileName)}`,
       'Cache-Control': 'no-store',
     },
   });
@@ -968,7 +985,7 @@ function pdfResponse(pdf: Uint8Array | ArrayBuffer, invoice: { number: string; c
   return new Response(bytes, {
     headers: {
       'Content-Type': 'application/pdf',
-      'Content-Disposition': `attachment; filename="invoice-${safeFileName(invoice.number)}.pdf"; filename*=UTF-8''${encodeURIComponent(fileName)}`,
+      'Content-Disposition': `attachment; filename="invoice-${asciiFileName(invoice.number)}.pdf"; filename*=UTF-8''${encodeURIComponent(fileName)}`,
       'Content-Length': String(bytes.byteLength),
     },
   });
@@ -991,7 +1008,11 @@ app.post('/api/invoices/:id/pdf', async (c) => {
     // KV から消えていたら作り直す（その場合も新しい版として保存する）。
   }
 
-  const settings = await repo.getSettings(c.env.DB, owner);
+  const currentSettings = await repo.getSettings(c.env.DB, owner);
+  // 発行済みで保存 PDF が消えていた場合は、発行時のスナップショットで作り直す。
+  // `?reissue=1` は現在の設定で明示的に作り直すので、そのまま現在の設定を使う。
+  const reuseIssuedSettings = invoice.status === 'issued' && invoice.issued_settings != null && !reissue;
+  const settings = reuseIssuedSettings ? invoice.issued_settings! : currentSettings;
   // 発行元の会社名が空だと、誰が発行したか分からない証憑になる（issue #109）。
   if (!settings.company_name.trim()) {
     return c.json({ error: '発行元の会社名を設定してください（設定 → 発行元）' }, 400);
@@ -1042,13 +1063,21 @@ app.post('/api/invoices/:id/pdf', async (c) => {
       // PDF の実体を置く（`store`）も `markIssued` のリースの中で行う。
       // リースの外で置くと、その間に孤児削除が正規の PDF を消せる（P1-02）。
       // 登録に失敗したときの後片付け（`discard`）もリースの中で行う。
-      await repo.markIssued(c.env.DB, owner, id, { hash, key, actor: await actorEmail(c), settings }, invoice.revision ?? 1, {
-        requireDraft: invoice.status !== 'issued' && !reissue,
-        // 発行済みを作り直すときは、描画前に読んだ issued_hash から変わっていないことを条件にする（issue #116）。
-        expectedIssuedHash: invoice.status === 'issued' ? (invoice.issued_hash ?? null) : undefined,
-        store: () => c.env.ASSETS_KV.put(key, pdf),
-        discard: () => c.env.ASSETS_KV.delete(key),
-      });
+      await repo.markIssued(
+        c.env.DB,
+        owner,
+        id,
+        // スナップショットを再利用するときは渡さない（COALESCE で既存の発行時設定を保つ）。
+        { hash, key, actor: await actorEmail(c), settings: reuseIssuedSettings ? undefined : settings },
+        invoice.revision ?? 1,
+        {
+          requireDraft: invoice.status !== 'issued' && !reissue,
+          // 発行済みを作り直すときは、描画前に読んだ issued_hash から変わっていないことを条件にする（issue #116）。
+          expectedIssuedHash: invoice.status === 'issued' ? (invoice.issued_hash ?? null) : undefined,
+          store: () => c.env.ASSETS_KV.put(key, pdf),
+          discard: () => c.env.ASSETS_KV.delete(key),
+        },
+      );
     } catch (error) {
       if (error instanceof repo.InvoiceConflictError) {
         return c.json({ error: '請求書が更新されました。再読み込みしてから発行してください。' }, 409);

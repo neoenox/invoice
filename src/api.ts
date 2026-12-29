@@ -198,8 +198,12 @@ export const api = {
     request<Invoice>(`/api/invoices/${id}/duplicate`, { method: 'POST' }),
   deleteInvoice: (id: number) =>
     request<void>(`/api/invoices/${id}`, { method: 'DELETE' }),
-  preview: (body: InvoiceInput) =>
-    request<{ html: string }>('/api/invoices/preview', { method: 'POST', body: JSON.stringify(body) }),
+  preview: (body: InvoiceInput, invoiceId?: number) =>
+    request<{ html: string }>('/api/invoices/preview', {
+      method: 'POST',
+      // 発行済みの請求書は、サーバーが発行時のスナップショットでプレビューする。
+      body: JSON.stringify(invoiceId == null ? body : { ...body, invoice_id: invoiceId }),
+    }),
 
   /** 一覧の「Excel出力」。検索・絞り込みを引き継いだ `.xlsx` をダウンロードする。 */
   exportInvoicesXlsx: async (query: string, status: string): Promise<{ blob: Blob; filename: string }> => {
