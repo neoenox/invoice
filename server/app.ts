@@ -73,13 +73,18 @@ function safeFileName(value: string): string {
   return last >= 0xd800 && last <= 0xdbff ? sliced.slice(0, -1) : sliced;
 }
 
+/** Content-Disposition の `filename=` に置ける ASCII だけの名前（日本語は `filename*` で送る）。 */
+function asciiFileName(value: string): string {
+  return safeFileName(value).replace(/[^\x20-\x7e]/g, '_') || 'invoice';
+}
+
 /** 発行済み PDF（または今作った PDF）を返す。 */
 function sendPdf(res: Response, pdf: Buffer, number: string, customer: string): void {
   const fileName = safeFileName(`請求書_${number}_${customer}.pdf`);
   res.setHeader('Content-Type', 'application/pdf');
   res.setHeader(
     'Content-Disposition',
-    `attachment; filename="invoice-${safeFileName(number)}.pdf"; filename*=UTF-8''${encodeURIComponent(fileName)}`,
+    `attachment; filename="invoice-${asciiFileName(number)}.pdf"; filename*=UTF-8''${encodeURIComponent(fileName)}`,
   );
   res.setHeader('Content-Length', String(pdf.length));
   res.end(pdf);
@@ -234,7 +239,15 @@ export function createApp(dataDir: string): AppContext {
   app.post('/api/invoices/preview', (req, res) => {
     const draft = normalizeInvoice(req.body);
     if (!draft.number) draft.number = '（未採番）';
-    res.json({ html: renderInvoiceHtml(draft, getSettings(db)) });
+    const raw = (req.body ?? {}) as { invoice_id?: unknown };
+    let previewSettings = getSettings(db);
+    // 発行済みの編集画面は、発行時の会社情報・振込先でプレビューする（PDF/Excel と揃える）。
+    const invoiceId = raw.invoice_id == null ? null : int(raw.invoice_id, -1);
+    if (invoiceId != null && invoiceId > 0) {
+      const invoice = getInvoice(db, invoiceId);
+      if (invoice?.status === 'issued' && invoice.issued_settings) previewSettings = invoice.issued_settings;
+    }
+    res.json({ html: renderInvoiceHtml(draft, previewSettings) });
   });
 
   /** 一覧の「Excel出力」。worker と同じ `.xlsx` を、依存を増やさず組み立てて返す。 */
@@ -286,7 +299,7 @@ export function createApp(dataDir: string): AppContext {
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader(
       'Content-Disposition',
-      `attachment; filename="invoice-${safeFileName(invoice.number)}.xlsx"; filename*=UTF-8''${encodeURIComponent(fileName)}`,
+      `attachment; filename="invoice-${asciiFileName(invoice.number)}.xlsx"; filename*=UTF-8''${encodeURIComponent(fileName)}`,
     );
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Content-Length', String(body.length));
@@ -357,20 +370,25 @@ export function createApp(dataDir: string): AppContext {
     const invoice = getInvoice(db, id);
     if (!invoice) return res.status(404).json({ error: '請求書が見つかりません' });
     if (!invoice.customer.name.trim()) return res.status(400).json({ error: '宛名を入力してください' });
-    // 発行元の会社名が空だと、誰が発行したか分からない証憑になる（issue #109）。
-    const pdfSettings = getSettings(db);
-    if (!pdfSettings.company_name.trim()) {
-      return res.status(400).json({ error: '発行元の会社名を設定してください（設定 → 発行元）' });
-    }
     if (!invoice.lines.length) return res.status(400).json({ error: '明細を1行以上入力してください' });
 
     // 発行済みは保存済み PDF を返す（issue #95）。?reissue=1 で明示的に作り直す。
+    // 会社名の確認より先に返す（発行後に設定を空にしても、発行済み PDF は取り出せる）。
     const reissue = String(req.query.reissue ?? '') === '1';
     if (invoice.issued_pdf_key && !reissue) {
       const stored = path.join(dataDir, invoice.issued_pdf_key);
       if (fs.existsSync(stored)) {
         return sendPdf(res, fs.readFileSync(stored), invoice.number, invoice.customer.name);
       }
+    }
+
+    const currentSettings = getSettings(db);
+    // 発行済みで保存 PDF が消えていた場合は、発行時のスナップショットで作り直す。
+    const reuseIssuedSettings = invoice.status === 'issued' && invoice.issued_settings != null && !reissue;
+    const pdfSettings = reuseIssuedSettings ? invoice.issued_settings! : currentSettings;
+    // 発行元の会社名が空だと、誰が発行したか分からない証憑になる（issue #109）。
+    if (!pdfSettings.company_name.trim()) {
+      return res.status(400).json({ error: '発行元の会社名を設定してください（設定 → 発行元）' });
     }
 
     const html = renderInvoiceHtml(invoice, pdfSettings);
@@ -385,11 +403,18 @@ export function createApp(dataDir: string): AppContext {
     try {
       // 描画前に読んだ revision を渡す。描画中に更新されていたら発行しない（VULN-01）。
       // 通常発行は「下書きのときだけ」を条件にし、同じ下書きの二重発行を片方だけにする。
-      markIssuedLocal(db, id, { hash, key, settings: pdfSettings }, invoice.revision ?? 1, {
-        requireDraft: invoice.status !== 'issued' && !reissue,
-        // 発行済みの再発行は、描画前に読んだ issued_hash から変わっていないことも条件にする。
-        expectedIssuedHash: invoice.status === 'issued' ? (invoice.issued_hash ?? null) : undefined,
-      });
+      markIssuedLocal(
+        db,
+        id,
+        // スナップショットを再利用するときは渡さない（COALESCE で既存の発行時設定を保つ）。
+        { hash, key, settings: reuseIssuedSettings ? undefined : pdfSettings },
+        invoice.revision ?? 1,
+        {
+          requireDraft: invoice.status !== 'issued' && !reissue,
+          // 発行済みの再発行は、描画前に読んだ issued_hash から変わっていないことも条件にする。
+          expectedIssuedHash: invoice.status === 'issued' ? (invoice.issued_hash ?? null) : undefined,
+        },
+      );
     } catch (error) {
       // 発行できなかった PDF は残さない（孤児ファイルを回収する）。
       // 削除も失敗したら、次に来た発行が残してしまったファイルに気づけるようログに残す。

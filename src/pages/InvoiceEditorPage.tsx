@@ -5,6 +5,7 @@ import {
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
 } from 'react';
 import { formatDateJa, formatMoney, lineAmount, parseQuantity } from '../../shared/calc';
 import type { Customer, Item, Settings } from '../../shared/types';
@@ -226,7 +227,8 @@ export function InvoiceEditorPage({
     let cancelled = false;
     const timer = setTimeout(() => {
       api
-        .preview(toPayload(draft))
+        // 発行済みは発行時の会社情報・振込先でプレビューする（下書きは現在の設定）。
+        .preview(toPayload(draft), draft.status === 'issued' ? id : undefined)
         .then((result) => !cancelled && setHtml(result.html))
         .catch(() => undefined);
     }, 250);
@@ -234,7 +236,7 @@ export function InvoiceEditorPage({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [draft]);
+  }, [draft, id]);
 
   /** 未保存や保存失敗のまま閉じられないようにする（ブラウザの確認ダイアログ）。 */
   useEffect(() => {
@@ -486,6 +488,20 @@ export function InvoiceEditorPage({
     }
   };
 
+  /**
+   * 編集画面の「設定を開く」リンク。サイドバーと同じく、未保存の変更を保存し終えてから移る
+   * （保存失敗なら移らず、編集画面にエラーを出す）。
+   */
+  const openSettings = async (event: ReactMouseEvent<HTMLAnchorElement>) => {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    if (draftRef.current?.status === 'issued' || (!unsaved && saveState !== 'error' && saveState !== 'invalid')) {
+      window.location.hash = '#/settings';
+      return;
+    }
+    if (await saveLatest()) window.location.hash = '#/settings';
+  };
+
   /** 未保存のまま「← 一覧」で抜けると入力が消えるので、遷移前に確認する。 */
   const guardLeave = () => {
     if (unsaved || saveState === 'error' || saveState === 'invalid') {
@@ -584,7 +600,7 @@ export function InvoiceEditorPage({
           {settings.registration_no && (
             <span className="issuer-reg">登録番号 {settings.registration_no}</span>
           )}
-          <a className="link" href="#/settings">
+          <a className="link" href="#/settings" onClick={(event) => void openSettings(event)}>
             設定を開く
           </a>
           {!settings.company_name && <span className="issuer-warning">会社名が未設定です</span>}

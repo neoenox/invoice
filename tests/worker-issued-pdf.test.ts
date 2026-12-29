@@ -16,12 +16,13 @@ import { app } from '../worker/worker';
  * ブラウザ（Browser Rendering）はテストで使えないので、`renderPdf` だけ差し替える。
  */
 
-const renderState = vi.hoisted(() => ({ count: 0 }));
+const renderState = vi.hoisted(() => ({ count: 0, htmls: [] as string[] }));
 
 vi.mock('../worker/pdf', () => ({
   PdfUnavailableError: class PdfUnavailableError extends Error {},
-  renderPdf: async () => {
+  renderPdf: async (html: string) => {
     renderState.count += 1;
+    renderState.htmls.push(html);
     return new TextEncoder().encode(`%PDF-fake-${renderState.count}`);
   },
 }));
@@ -68,6 +69,7 @@ let store: Map<string, Uint8Array>;
 
 beforeEach(async () => {
   renderState.count = 0;
+  renderState.htmls = [];
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'invoice-issued-'));
   db = new DatabaseSync(path.join(dir, 'invoice.db'));
   db.exec('PRAGMA foreign_keys = ON');
@@ -242,6 +244,85 @@ describe('発行時のスナップショット', () => {
     expect(sheet).toContain('T1234567890122');
     expect(sheet).not.toContain('変更後の会社');
     expect(sheet).not.toContain('変更後の銀行');
+  });
+
+  it('日本語の請求書番号でも PDF をダウンロードできる（filename= は ASCII、日本語は filename*）', async () => {
+    const invoice = await readyInvoice();
+    const saved = await request(`/api/invoices/${invoice.id}`, {
+      method: 'PUT',
+      body: JSON.stringify({
+        number: '第1号',
+        issue_date: '2026-12-08',
+        customer: { name: '株式会社テスト', honorific: '御中' },
+        lines: [{ name: '作業', quantity_milli: 1000, unit: '式', unit_price: 10_000, tax_rate: 10 }],
+      }),
+    });
+    expect(saved.status).toBe(200);
+
+    const response = await request(`/api/invoices/${invoice.id}/pdf`, { method: 'POST' });
+    expect(response.status).toBe(200);
+    const disposition = response.headers.get('content-disposition') ?? '';
+    const fallback = /filename="([^"]*)"/.exec(disposition)?.[1] ?? '';
+    expect(fallback).toMatch(/^[\x20-\x7e]+$/);
+    expect(disposition).toContain(encodeURIComponent('請求書_第1号_株式会社テスト.pdf'));
+  });
+
+  it('発行済みのプレビューは発行時の設定を使い、下書きは現在の設定を使う', async () => {
+    await request('/api/settings', {
+      method: 'PUT',
+      body: JSON.stringify({ company_name: '発行時の会社', bank_info: '発行時の銀行' }),
+    });
+    const invoice = await readyInvoice();
+    expect((await request(`/api/invoices/${invoice.id}/pdf`, { method: 'POST' })).status).toBe(200);
+    await request('/api/settings', {
+      method: 'PUT',
+      body: JSON.stringify({ company_name: '変更後の会社', bank_info: '変更後の銀行' }),
+    });
+    const body = {
+      number: invoice.number,
+      issue_date: '2026-12-08',
+      customer: { name: '株式会社テスト', honorific: '御中' },
+      lines: [{ name: '作業', quantity_milli: 1000, unit: '式', unit_price: 10_000, tax_rate: 10 }],
+    };
+
+    const issuedPreview = (await (
+      await request('/api/invoices/preview', {
+        method: 'POST',
+        body: JSON.stringify({ ...body, invoice_id: invoice.id }),
+      })
+    ).json()) as { html: string };
+    expect(issuedPreview.html).toContain('発行時の会社');
+    expect(issuedPreview.html).not.toContain('変更後の会社');
+
+    const draftPreview = (await (
+      await request('/api/invoices/preview', { method: 'POST', body: JSON.stringify(body) })
+    ).json()) as { html: string };
+    expect(draftPreview.html).toContain('変更後の会社');
+  });
+
+  it('発行済み PDF が KV から消えていたら、発行時の設定で作り直しスナップショットを保つ', async () => {
+    await request('/api/settings', {
+      method: 'PUT',
+      body: JSON.stringify({ company_name: '発行時の会社', bank_info: '発行時の銀行' }),
+    });
+    const invoice = await readyInvoice();
+    expect((await request(`/api/invoices/${invoice.id}/pdf`, { method: 'POST' })).status).toBe(200);
+    const issued = invoiceRow(invoice.id);
+    store.delete(issued.issued_pdf_key!);
+
+    await request('/api/settings', {
+      method: 'PUT',
+      body: JSON.stringify({ company_name: '変更後の会社', bank_info: '変更後の銀行' }),
+    });
+    const response = await request(`/api/invoices/${invoice.id}/pdf`, { method: 'POST' });
+    expect(response.status).toBe(200);
+    const html = renderState.htmls.at(-1) ?? '';
+    expect(html).toContain('発行時の会社');
+    expect(html).not.toContain('変更後の会社');
+    const saved = db
+      .prepare('SELECT issued_settings_json FROM invoices WHERE id = ?')
+      .get(invoice.id) as unknown as { issued_settings_json: string | null };
+    expect(JSON.parse(saved.issued_settings_json ?? '{}')).toMatchObject({ company_name: '発行時の会社' });
   });
 
   it('発行前の下書きの Excel は現在の設定を使う', async () => {

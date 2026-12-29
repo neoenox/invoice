@@ -154,9 +154,14 @@ export function App() {
           </a>
           <button
             type="button"
-            onClick={async () => {
-              await api.signOut().catch(() => undefined);
-              void refresh();
+            onClick={() => {
+              // 編集画面の未保存の変更は、サイドバーの移動と同じく保存し終えてからサインアウトする。
+              void leaveGuard.navigate(() => {
+                void (async () => {
+                  await api.signOut().catch(() => undefined);
+                  void refresh();
+                })();
+              });
             }}
           >
             サインアウト
