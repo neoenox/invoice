@@ -252,17 +252,19 @@ describe('GET /api/invoices/template.xlsx', () => {
     expect(sheet).toContain('<t xml:space="preserve">単価（税抜）</t>');
     expect(sheet).toContain('<t xml:space="preserve">金額（税抜）</t>');
     expect(sheet).toContain('<t xml:space="preserve">金額（税込）</t>');
-    // 明細は空行（13〜22行目）。金額欄は数式。
-    expect(sheet).toMatch(/<c r="B13" s="\d+"\/>/);
-    expect(sheet).toContain('<c r="A13" s="');
-    expect(sheet).toMatch(/<c r="F13" s="\d+"><f>/);
+    // 明細は空行（14〜23行目）。金額欄は数式。
+    expect(sheet).toMatch(/<c r="B14" s="\d+"\/>/);
+    expect(sheet).toContain('<c r="A14" s="');
+    expect(sheet).toMatch(/<c r="F14" s="\d+"><f>/);
     expect(sheet).toContain('<calcPr calcId="191029" fullCalcOnLoad="1"/>');
     // 備考・振込先の見出しと合計欄。
     expect(sheet).toContain('<t xml:space="preserve">備考</t>');
     expect(sheet).toContain('<t xml:space="preserve">お振込先</t>');
     expect(sheet).toContain('<t xml:space="preserve">小計（税抜）</t>');
     expect(sheet).toContain('<t xml:space="preserve">合計（税込）</t>');
-    // 帳票と同じ印刷設定・スタイル。
+    // 帳票と同じ印刷設定・スタイル（グリッド線を隠し、既定行高は 24pt）。
+    expect(sheet).toContain('<sheetView showGridLines="0" workbookViewId="0"></sheetView>');
+    expect(sheet).toContain('<sheetFormatPr defaultRowHeight="24"/>');
     expect(sheet).toContain('<pageSetup paperSize="9" orientation="portrait" fitToWidth="1" fitToHeight="0"/>');
     expect(sheet).toContain('<oddFooter>&amp;R&amp;P / &amp;N</oddFooter>');
     expect(sheet).toContain('<numFmt numFmtId="164" formatCode="¥#,##0"/>');
@@ -302,10 +304,10 @@ describe('GET /api/invoices/:id/xlsx', () => {
     expect(sheet).toContain(`<t xml:space="preserve">${invoice.number}</t>`);
     expect(sheet).toContain('<t xml:space="preserve">株式会社テスト 御中</t>');
     expect(sheet).toContain('<t xml:space="preserve">自社株式会社</t>');
-    // 13行目が明細（12行目が見出し、10行目がご請求金額）。
-    expect(sheet).toMatch(/<c r="A13" s="\d+"><v>1<\/v><\/c>/);
+    // 10行目が明細（9行目が見出し、7行目がご請求金額）。
+    expect(sheet).toMatch(/<c r="A10" s="\d+"><v>1<\/v><\/c>/);
     expect(sheet).toContain('<t xml:space="preserve">作業</t>');
-    expect(sheet).toContain('<c r="C13" s="');
+    expect(sheet).toContain('<c r="C10" s="');
     expect(sheet).toContain('<v>2.5</v>');
     expect(sheet).toContain('<v>25000</v>');
     // 小計 25000 / 消費税（10%）2500 / 合計（税込）27500。
@@ -317,8 +319,9 @@ describe('GET /api/invoices/:id/xlsx', () => {
     expect(sheet).toContain('<t xml:space="preserve">お振込先</t>');
     expect(sheet).toContain('<t xml:space="preserve">みずほ銀行 本店 普通 1234567</t>');
     // 帳票と同じ印刷設定（A4縦・1ページ幅・フッタ）と列幅、スタイル。
-    expect(sheet).toContain('<col min="2" max="2" width="28" customWidth="1"/>');
+    expect(sheet).toContain('<col min="2" max="2" width="27" customWidth="1"/>');
     expect(sheet).toContain('<mergeCell ref="A1:D1"/>');
+    expect(sheet).toContain('<sheetView showGridLines="0" workbookViewId="0"></sheetView>');
     expect(sheet).toContain('<pageSetup paperSize="9" orientation="portrait" fitToWidth="1" fitToHeight="0"/>');
     expect(sheet).toContain('<oddFooter>&amp;R&amp;P / &amp;N</oddFooter>');
     expect(sheet).toContain('<numFmt numFmtId="164" formatCode="¥#,##0"/>');
