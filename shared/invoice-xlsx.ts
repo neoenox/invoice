@@ -169,6 +169,39 @@ function templateLineRow(index: number): SheetRow {
   ];
 }
 
+/** 列名（A, B, ...）を 0 始まりの列番号にする。 */
+function columnIndex(name: string): number {
+  let index = 0;
+  for (const char of name) index = index * 26 + (char.charCodeAt(0) - 64);
+  return index - 1;
+}
+
+/**
+ * 結合範囲の全セルに左上セルの書式を敷く。Excel は結合セルの罫線・塗りをセルごとに
+ * 描くため、左上だけに付けると宛先の下線などが結合範囲の途中で切れる。値は左上にだけ残す。
+ */
+function spreadMergedStyles(rows: SheetRow[], merges: string[]): void {
+  for (const ref of merges) {
+    const match = /^([A-Z]+)(\d+):([A-Z]+)(\d+)$/.exec(ref);
+    if (!match) continue;
+    const [, fromCol, fromRow, toCol, toRow] = match;
+    const firstRow = Number(fromRow) - 1;
+    const lastRow = Number(toRow) - 1;
+    const firstCol = columnIndex(fromCol as string);
+    const lastCol = columnIndex(toCol as string);
+    const origin = rows[firstRow]?.[firstCol];
+    if (!origin || typeof origin !== 'object' || !origin.style) continue;
+    for (let rowIndex = firstRow; rowIndex <= lastRow; rowIndex += 1) {
+      const row = rows[rowIndex];
+      if (!row) continue;
+      for (let colIndex = firstCol; colIndex <= lastCol; colIndex += 1) {
+        if (rowIndex === firstRow && colIndex === firstCol) continue;
+        row[colIndex] = { value: null, style: origin.style };
+      }
+    }
+  }
+}
+
 /**
  * 請求書テンプレート（空の請求書）の Excel を、PDF 帳票（`server/template.ts`）と同じ
  * 構成の A4 1枚に組む。発行元・登録番号・振込先・備考の初期値は設定から入れ、
@@ -314,10 +347,11 @@ export function invoiceTemplateXlsxSpec(settings: Settings, lineCount = TEMPLATE
   ]);
   rowHeights.push(18);
 
-  // 13行目から空の明細行。
+  // 13行目から空の明細行。高さは固定せず Excel の自動調整に任せる（長い品目名を
+  // 入力したときに折り返しへ合わせて行が伸びる。固定すると customHeight で切れる）。
   for (let index = 0; index < lineCount; index += 1) {
     rows.push(templateLineRow(index));
-    rowHeights.push(18);
+    rowHeights.push(undefined);
   }
 
   rows.push([]);
@@ -325,7 +359,7 @@ export function invoiceTemplateXlsxSpec(settings: Settings, lineCount = TEMPLATE
 
   // 右に小計・合計（金額は 0）、左に備考・振込先（設定の初期値）。
   const rightRows = [
-    { label: styled('小計', TOTAL_LABEL), value: styled(0, TOTAL_VALUE), height: 18 },
+    { label: styled('小計（税抜）', TOTAL_LABEL), value: styled(0, TOTAL_VALUE), height: 18 },
     { label: styled('合計（税込）', GRAND_LABEL), value: styled(0, GRAND_VALUE), height: 24 },
   ];
 
@@ -367,6 +401,8 @@ export function invoiceTemplateXlsxSpec(settings: Settings, lineCount = TEMPLATE
     const height = Math.max(left?.height ?? 0, right?.height ?? 0);
     rowHeights.push(height > 0 ? height : undefined);
   }
+
+  spreadMergedStyles(rows, merges);
 
   return {
     rows,
@@ -551,7 +587,7 @@ export function invoiceXlsxSpec(invoice: Invoice, settings: Settings): SheetSpec
   rowHeights.push(8);
 
   const rightLines: { label: string; amount: number; grand: boolean }[] = [
-    { label: '小計', amount: totals.subtotal, grand: false },
+    { label: '小計（税抜）', amount: totals.subtotal, grand: false },
   ];
   // 適格請求書の「税率ごとに区分して合計した対価の額」と税額（issue #118）。
   for (const group of totals.taxGroups) {
@@ -632,6 +668,8 @@ export function invoiceXlsxSpec(invoice: Invoice, settings: Settings): SheetSpec
     rowHeights.push(15);
     merges.push(`A${lineNoteRow}:H${lineNoteRow}`);
   }
+
+  spreadMergedStyles(rows, merges);
 
   return {
     rows,

@@ -36,6 +36,13 @@ describe('scripts/smoke.mjs', () => {
         res.end('{}');
         return;
       }
+      if (req.method === 'GET' && path === '/api/invoices/template.xlsx') {
+        res.writeHead(200, {
+          'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        });
+        res.end(Buffer.from('PK\x03\x04xl/workbook.xml xl/worksheets/sheet1.xml'));
+        return;
+      }
       if (req.method === 'POST' && path === '/api/invoices') {
         state.id += 1;
         res.writeHead(201, { 'Content-Type': 'application/json' });
@@ -124,5 +131,6 @@ describe('scripts/smoke.mjs', () => {
     expect(stdout).toContain('ok: 削除後のデータなし');
     expect(stdout).toContain('ok: PDF の生成');
     expect(stdout).toContain('ok: 発行済み削除は409');
+    expect(stdout).toContain('ok: テンプレートの Excel');
   }, 20000);
 });

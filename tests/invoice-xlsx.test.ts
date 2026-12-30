@@ -255,7 +255,7 @@ describe('invoiceXlsxSpec', () => {
     expect([number('H13'), number('H14'), number('H15')]).toEqual([27500, 1620, 800]);
 
     // 16行目が空行、17行目から小計・税率ごとの対価額と税額・合計（右）と備考・振込先（左）。
-    expect([text('G17'), number('H17')]).toEqual(['小計', 27300]);
+    expect([text('G17'), number('H17')]).toEqual(['小計（税抜）', 27300]);
     // 適格請求書の「税率ごとに区分して合計した対価の額」と税額（issue #118）。
     expect([text('G18'), number('H18')]).toEqual(['10%対象（税抜）', 25000]);
     expect([text('G19'), number('H19')]).toEqual(['消費税（10%）', 2500]);
@@ -323,7 +323,7 @@ describe('invoiceXlsxSpec', () => {
     expect(sheet).not.toContain('※ 消費税は');
     // 明細1行 → 13行目が明細、14行目が空行、15行目が小計・16行目が非課税対象・17行目が合計。
     const cells = cellsOf(sheet);
-    expect([cells.get('G15')?.text, cells.get('H15')?.number]).toEqual(['小計', 100]);
+    expect([cells.get('G15')?.text, cells.get('H15')?.number]).toEqual(['小計（税抜）', 100]);
     expect([cells.get('G16')?.text, cells.get('H16')?.number]).toEqual(['非課税対象', 100]);
     expect([cells.get('G17')?.text, cells.get('H17')?.number]).toEqual(['合計（税込）', 100]);
     // 備考が空なので備考の見出しは出さず、振込先だけを A:F に結合する。
@@ -342,7 +342,7 @@ describe('invoiceXlsxSpec', () => {
     const cells = cellsOf(partOf(build(invoice), 'xl/worksheets/sheet1.xml'));
 
     // 明細3行（13-15）→ 16 空行 → 17 小計 → 18-20 区分 → 21 合計
-    expect([cells.get('G17')?.text, cells.get('H17')?.number]).toEqual(['小計', 600]);
+    expect([cells.get('G17')?.text, cells.get('H17')?.number]).toEqual(['小計（税抜）', 600]);
     expect([cells.get('G18')?.text, cells.get('H18')?.number]).toEqual(['非課税対象', 100]);
     expect([cells.get('G19')?.text, cells.get('H19')?.number]).toEqual(['免税対象', 200]);
     expect([cells.get('G20')?.text, cells.get('H20')?.number]).toEqual(['不課税対象', 300]);
@@ -414,7 +414,7 @@ describe('invoiceTemplateXlsxSpec', () => {
     expect(text('B23')).toBe(null);
 
     // 合計欄（24行目が小計、25行目が合計）。金額は 0。
-    expect([text('G24'), number('H24')]).toEqual(['小計', 0]);
+    expect([text('G24'), number('H24')]).toEqual(['小計（税抜）', 0]);
     expect([text('G25'), number('H25')]).toEqual(['合計（税込）', 0]);
     // 左は備考（初期値）と振込先。
     expect([text('A24'), text('A25')]).toEqual(['備考', 'お世話になっております。']);
@@ -475,6 +475,33 @@ describe('invoiceTemplateXlsxSpec', () => {
     // 合計行は塗り + 太字。
     expect(style('G25').fill).toContain('FFF3F5F8');
     expect(style('G25').font).toContain('<b/>');
+  });
+
+  it('空の明細行は高さを固定しない（長い品目名を入れると Excel が行を伸ばせる）', () => {
+    const spec = invoiceTemplateXlsxSpec(SETTINGS);
+    // 13〜22行目は高さ未指定、見出し（12行目）は従来どおり 18pt。
+    expect(spec.rowHeights?.slice(12, 22)).toEqual(Array.from({ length: 10 }, () => undefined));
+    expect(spec.rowHeights?.[11]).toBe(18);
+    const sheet = partOf(buildTemplate(), 'xl/worksheets/sheet1.xml');
+    expect(sheet).toContain('<row r="13">');
+    expect(sheet).toContain('<row r="22">');
+    expect(sheet).not.toContain('<row r="13" ht=');
+    expect(sheet).not.toContain('<row r="22" ht=');
+    expect(sheet).toContain('<row r="12" ht="18" customHeight="1">');
+  });
+
+  it('結合セルの罫線と書式を結合範囲の全セルに敷く（宛先の下線が途中で切れない）', () => {
+    const bytes = buildTemplate();
+    const cells = cellsOf(partOf(bytes, 'xl/worksheets/sheet1.xml'));
+    const tables = styleTables(partOf(bytes, 'xl/styles.xml'));
+
+    for (const ref of ['A5', 'B5', 'C5', 'D5', 'E5', 'F5']) {
+      expect(styleOf(tables, cells.get(ref)!).border).toContain('<bottom style="medium">');
+    }
+    expect(cells.get('B5')?.text ?? null).toBe(null);
+    // 発行元（右寄せ）も結合範囲の両セルに同じ書式。
+    expect(styleOf(tables, cells.get('G5')!).font).toContain('<sz val="11"/>');
+    expect(styleOf(tables, cells.get('H5')!).font).toContain('<sz val="11"/>');
   });
 
   it('税抜併記の設定がオンなら帯に税抜を添える', () => {
