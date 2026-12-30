@@ -66,6 +66,25 @@ async function main() {
   check(cookie, 'ログインの Cookie が無い');
   console.log('ok: ログイン');
 
+  // テンプレートの Excel がログイン後に 200 で返り、開ける .xlsx（ZIP）であること。
+  const template = await fetch(`${base}/api/invoices/template.xlsx`, { headers: { Cookie: cookie } });
+  check(template.status === 200, `テンプレートの Excel が ${template.status}`);
+  check(
+    (template.headers.get('content-type') ?? '').includes('spreadsheetml.sheet'),
+    'テンプレートの Excel の Content-Type が違う',
+  );
+  const templateXlsx = new Uint8Array(await template.arrayBuffer());
+  check(
+    templateXlsx[0] === 0x50 && templateXlsx[1] === 0x4b && templateXlsx[2] === 0x03 && templateXlsx[3] === 0x04,
+    'テンプレートの Excel が ZIP（xlsx）ではない',
+  );
+  const templateXml = new TextDecoder().decode(templateXlsx);
+  check(
+    templateXml.includes('xl/workbook.xml') && templateXml.includes('xl/worksheets/sheet1.xml'),
+    'テンプレートの Excel にワークブックやシートがない',
+  );
+  console.log('ok: テンプレートの Excel');
+
   const createInvoice = async () => {
     const response = await fetch(`${base}/api/invoices`, { method: 'POST', headers: { Cookie: cookie } });
     check(response.status === 201, `請求書の作成が ${response.status}`);

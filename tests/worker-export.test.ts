@@ -251,7 +251,7 @@ describe('GET /api/invoices/template.xlsx', () => {
     expect(sheet).toContain('<t xml:space="preserve">お世話になっております。</t>');
     expect(sheet).toContain('<t xml:space="preserve">お振込先</t>');
     expect(sheet).toContain('<t xml:space="preserve">みずほ銀行 本店 普通 1234567</t>');
-    expect(sheet).toContain('<t xml:space="preserve">小計</t>');
+    expect(sheet).toContain('<t xml:space="preserve">小計（税抜）</t>');
     expect(sheet).toContain('<t xml:space="preserve">合計（税込）</t>');
     // 帳票と同じ印刷設定・スタイル。
     expect(sheet).toContain('<pageSetup paperSize="9" orientation="portrait" fitToWidth="1" fitToHeight="0"/>');
@@ -300,7 +300,7 @@ describe('GET /api/invoices/:id/xlsx', () => {
     expect(sheet).toContain('<v>2.5</v>');
     expect(sheet).toContain('<v>25000</v>');
     // 小計 25000 / 消費税（10%）2500 / 合計（税込）27500。
-    expect(sheet).toContain('<t xml:space="preserve">小計</t>');
+    expect(sheet).toContain('<t xml:space="preserve">小計（税抜）</t>');
     expect(sheet).toContain('<c r="H15" s="');
     expect(sheet).toContain('<t xml:space="preserve">消費税（10%）</t>');
     expect(sheet).toContain('<t xml:space="preserve">合計（税込）</t>');
