@@ -218,4 +218,40 @@ describe('createXlsx', () => {
     // 数式がなければ再計算の指定は入らない。
     expect(textOf(readZip(createXlsx([['a']])), 'xl/workbook.xml')).not.toContain('<calcPr');
   });
+
+  it('グリッド線を隠し、既定の行高を sheetViews の後・cols の前に書く', () => {
+    const entries = readZip(
+      createStyledXlsx({
+        rows: [['a']],
+        columnWidths: [10],
+        hideGridLines: true,
+        defaultRowHeight: 24,
+      }),
+    );
+    const sheet = textOf(entries, 'xl/worksheets/sheet1.xml');
+
+    expect(sheet).toContain('<sheetView showGridLines="0" workbookViewId="0"></sheetView>');
+    expect(sheet).toContain('<sheetFormatPr defaultRowHeight="24"/>');
+    expect(sheet.indexOf('<sheetViews>')).toBeLessThan(sheet.indexOf('<sheetFormatPr'));
+    expect(sheet.indexOf('<sheetFormatPr')).toBeLessThan(sheet.indexOf('<cols>'));
+
+    // 指定しないときは書かない（既定の表示・行高のまま）。
+    const plain = textOf(readZip(createXlsx([['a']])), 'xl/worksheets/sheet1.xml');
+    expect(plain).not.toContain('showGridLines');
+    expect(plain).not.toContain('sheetFormatPr');
+  });
+
+  it('罫線は辺ごとに指定でき、細線は #DDE1E7 で引く（帳票の表と同じ横罫線）', () => {
+    const entries = readZip(
+      createStyledXlsx({
+        rows: [[{ value: 'a', style: { border: { bottom: 'thin' } } }]],
+      }),
+    );
+    const borders = textOf(entries, 'xl/styles.xml').match(/<border>[\s\S]*?<\/border>/g) ?? [];
+
+    expect(borders).toContain(
+      '<border><left/><right/><top/><bottom style="thin"><color rgb="FFDDE1E7"/></bottom><diagonal/></border>',
+    );
+    expect(borders.join('')).not.toContain('<left style=');
+  });
 });

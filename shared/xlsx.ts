@@ -67,6 +67,10 @@ export interface SheetSpec {
   rowHeights?: (number | undefined)[];
   /** 結合する範囲（例 'A1:F1'）。 */
   merges?: string[];
+  /** 画面のグリッド線を隠す（帳票のように見せる）。印刷には元々出ない。 */
+  hideGridLines?: boolean;
+  /** 高さ未指定の行の既定の高さ（ポイント）。 */
+  defaultRowHeight?: number;
   page?: PageSpec;
 }
 
@@ -83,7 +87,7 @@ const DEFAULT_FONT_NAME = '游ゴシック';
 const DEFAULT_FONT_SIZE = 11;
 const DEFAULT_TEXT_COLOR = '1A1F26';
 /** 細い罫線は表の区切りなので淡く、太い罫線は強調線なので濃く引く（帳票の見た目に合わせる）。 */
-const THIN_BORDER_COLOR = 'C9CFD8';
+const THIN_BORDER_COLOR = 'DDE1E7';
 const MEDIUM_BORDER_COLOR = '1A1F26';
 const FIRST_CUSTOM_NUMFMT = 164;
 
@@ -356,6 +360,11 @@ function sheetXml(spec: SheetSpec, registry: StyleRegistry, freezeRows: number):
     : '';
   // 幅を用紙に合わせるには sheetPr/pageSetUpPr が要る（pageSetup の fitToWidth だけでは効かない）。
   const sheetPr = spec.page?.fitToWidth ? '<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>' : '';
+  const gridLines = spec.hideGridLines ? ' showGridLines="0"' : '';
+  const defaultRowHeight =
+    typeof spec.defaultRowHeight === 'number' && Number.isFinite(spec.defaultRowHeight) && spec.defaultRowHeight > 0
+      ? `<sheetFormatPr defaultRowHeight="${spec.defaultRowHeight}"/>`
+      : '';
   const merges = (spec.merges ?? []).filter((ref) => MERGE_REF.test(ref));
   const mergeXml = merges.length
     ? `<mergeCells count="${merges.length}">${merges.map((ref) => `<mergeCell ref="${ref}"/>`).join('')}</mergeCells>`
@@ -365,7 +374,8 @@ function sheetXml(spec: SheetSpec, registry: StyleRegistry, freezeRows: number):
     XML_HEADER +
     `<worksheet xmlns="${MAIN_NS}">` +
     sheetPr +
-    `<sheetViews><sheetView workbookViewId="0">${pane}</sheetView></sheetViews>` +
+    `<sheetViews><sheetView${gridLines} workbookViewId="0">${pane}</sheetView></sheetViews>` +
+    defaultRowHeight +
     colsXml(spec.columnWidths ?? []) +
     `<sheetData>${sheetData}</sheetData>` +
     mergeXml +
