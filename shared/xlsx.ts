@@ -36,6 +36,11 @@ export interface CellStyle {
 export interface StyledCell {
   value: XlsxCell;
   style?: CellStyle;
+  /**
+   * 数式（先頭の `=` を除いた Excel の式）。`value` は計算結果のキャッシュとして
+   * 書き込む（null ならキャッシュを書かず Excel の再計算に任せる）。
+   */
+  formula?: string;
 }
 
 /** シートの1行。素の値と `StyledCell` を混ぜてよい。 */
@@ -275,8 +280,16 @@ function createStyleRegistry(): StyleRegistry {
 }
 
 /** `s` は `cellXfs` の番号。null のセルでもスタイルがあれば罫線・塗りだけのセルとして書く。 */
-function cellXml(value: XlsxCell, ref: string, styleId: number): string {
+function cellXml(value: XlsxCell, ref: string, styleId: number, formula?: string): string {
   const attrs = styleId > 0 ? `r="${ref}" s="${styleId}"` : `r="${ref}"`;
+  if (formula) {
+    // キャッシュが数値ならそのまま、文字列なら t="str" で書く。null なら省略する。
+    const cachedNumber = typeof value === 'number' && Number.isFinite(value);
+    const cachedText = typeof value === 'string' && value !== '';
+    const typeAttr = cachedText ? ' t="str"' : '';
+    const cached = cachedNumber ? `<v>${value}</v>` : cachedText ? `<v>${escapeXml(value)}</v>` : '';
+    return `<c ${attrs}${typeAttr}><f>${escapeXml(formula)}</f>${cached}</c>`;
+  }
   if (value === null || value === '') return styleId > 0 ? `<c ${attrs}/>` : '';
   if (typeof value === 'number') {
     // 数値でない値（NaN / Infinity）は Excel が壊れたファイルとして扱うので書かない。
@@ -324,7 +337,9 @@ function sheetXml(spec: SheetSpec, registry: StyleRegistry, freezeRows: number):
       const cells = row
         .map((cell, columnIndex) => {
           const ref = `${columnName(columnIndex)}${rowIndex + 1}`;
-          if (cell !== null && typeof cell === 'object') return cellXml(cell.value, ref, registry.cellXf(cell.style));
+          if (cell !== null && typeof cell === 'object') {
+            return cellXml(cell.value, ref, registry.cellXf(cell.style), cell.formula);
+          }
           return cellXml(cell, ref, 0);
         })
         .join('');
@@ -359,12 +374,14 @@ function sheetXml(spec: SheetSpec, registry: StyleRegistry, freezeRows: number):
   );
 }
 
-function workbookXml(sheetName: string): string {
+function workbookXml(sheetName: string, hasFormulas: boolean): string {
   return (
     XML_HEADER +
     `<workbook xmlns="${MAIN_NS}" ` +
     'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
     `<sheets><sheet name="${escapeXml(sheetName)}" sheetId="1" r:id="rId1"/></sheets>` +
+    // 数式を含むときは開いたときに必ず再計算させる（キャッシュが古くても正しい値になる）。
+    (hasFormulas ? '<calcPr calcId="191029" fullCalcOnLoad="1"/>' : '') +
     '</workbook>'
   );
 }
@@ -508,11 +525,12 @@ function buildWorkbook(spec: SheetSpec, sheetName: string, freezeRows: number): 
   // シートを組む過程でスタイルが登録されるので、XML 化はその後で行う。
   const sheet = sheetXml(spec, registry, freezeRows);
   const styled = registry.hasStyles();
+  const hasFormulas = sheet.includes('<f>');
 
   const parts: ZipPart[] = [
     { name: '[Content_Types].xml', data: ENCODER.encode(contentTypesXml(styled)) },
     { name: '_rels/.rels', data: ENCODER.encode(ROOT_RELS) },
-    { name: 'xl/workbook.xml', data: ENCODER.encode(workbookXml(name)) },
+    { name: 'xl/workbook.xml', data: ENCODER.encode(workbookXml(name, hasFormulas)) },
     { name: 'xl/_rels/workbook.xml.rels', data: ENCODER.encode(workbookRelsXml(styled)) },
     { name: 'xl/worksheets/sheet1.xml', data: ENCODER.encode(sheet) },
   ];

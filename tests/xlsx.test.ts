@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createXlsx, type XlsxCell } from '../shared/xlsx';
+import { createStyledXlsx, createXlsx, type XlsxCell } from '../shared/xlsx';
 
 /**
  * `shared/xlsx.ts` が作る ZIP/XML を、Excel 相当の最小パーサ（EOCD → 中央ディレクトリ →
@@ -195,5 +195,27 @@ describe('createXlsx', () => {
   it('行が空でも壊れない', () => {
     const sheet = textOf(readZip(createXlsx([])), 'xl/worksheets/sheet1.xml');
     expect(sheet).toContain('<sheetData></sheetData>');
+  });
+
+  it('数式セルは <f> とキャッシュを書き、開いたときに再計算させる', () => {
+    const entries = readZip(
+      createStyledXlsx({
+        rows: [
+          [
+            { value: 25000, formula: 'C1*10000' },
+            { value: '税込 25000', formula: '"税込 "&A1' },
+            { value: null, formula: '1+1' },
+          ],
+        ],
+      }),
+    );
+    const sheet = textOf(entries, 'xl/worksheets/sheet1.xml');
+
+    expect(sheet).toContain('<c r="A1"><f>C1*10000</f><v>25000</v></c>');
+    expect(sheet).toContain('<c r="B1" t="str"><f>&quot;税込 &quot;&amp;A1</f><v>税込 25000</v></c>');
+    expect(sheet).toContain('<c r="C1"><f>1+1</f></c>');
+    expect(textOf(entries, 'xl/workbook.xml')).toContain('<calcPr calcId="191029" fullCalcOnLoad="1"/>');
+    // 数式がなければ再計算の指定は入らない。
+    expect(textOf(readZip(createXlsx([['a']])), 'xl/workbook.xml')).not.toContain('<calcPr');
   });
 });

@@ -212,7 +212,7 @@ describe('GET /api/invoices/export.xlsx', () => {
  * 一覧の `.xlsx` と同じく無圧縮なので、応答バイト列にシート XML がそのまま現れる。
  */
 describe('GET /api/invoices/template.xlsx', () => {
-  it('帳票レイアウトの空テンプレートを返し、設定（発行元・振込先・備考）が入る', async () => {
+  it('帳票レイアウトの空テンプレートを返し、設定の内容は入れない', async () => {
     const saved = await call('PUT', '/api/settings', {
       company_name: '自社株式会社',
       address: '東京都渋谷区1-2-3',
@@ -238,19 +238,28 @@ describe('GET /api/invoices/template.xlsx', () => {
     expect(sheet).toContain('name="請求書テンプレート"');
     expect(sheet).toContain('<t xml:space="preserve">請 求 書</t>');
     expect(sheet).toContain('<t xml:space="preserve">請求書番号</t>');
-    expect(sheet).toContain('<t xml:space="preserve">自社株式会社</t>');
-    expect(sheet).toContain('<t xml:space="preserve">登録番号：T1234567890122</t>');
+    // 設定の内容（発行元・登録番号・振込先・備考）は入れない。
+    for (const value of [
+      '自社株式会社',
+      '東京都渋谷区1-2-3',
+      'TEL 03-1234-5678',
+      '登録番号：T1234567890122',
+      'みずほ銀行 本店 普通 1234567',
+      'お世話になっております。',
+    ]) {
+      expect(sheet).not.toContain(value);
+    }
     expect(sheet).toContain('<t xml:space="preserve">単価（税抜）</t>');
     expect(sheet).toContain('<t xml:space="preserve">金額（税抜）</t>');
     expect(sheet).toContain('<t xml:space="preserve">金額（税込）</t>');
-    // 明細は空行（13〜22行目）。
+    // 明細は空行（13〜22行目）。金額欄は数式。
     expect(sheet).toMatch(/<c r="B13" s="\d+"\/>/);
     expect(sheet).toContain('<c r="A13" s="');
-    // 備考・振込先と合計欄。
+    expect(sheet).toMatch(/<c r="F13" s="\d+"><f>/);
+    expect(sheet).toContain('<calcPr calcId="191029" fullCalcOnLoad="1"/>');
+    // 備考・振込先の見出しと合計欄。
     expect(sheet).toContain('<t xml:space="preserve">備考</t>');
-    expect(sheet).toContain('<t xml:space="preserve">お世話になっております。</t>');
     expect(sheet).toContain('<t xml:space="preserve">お振込先</t>');
-    expect(sheet).toContain('<t xml:space="preserve">みずほ銀行 本店 普通 1234567</t>');
     expect(sheet).toContain('<t xml:space="preserve">小計（税抜）</t>');
     expect(sheet).toContain('<t xml:space="preserve">合計（税込）</t>');
     // 帳票と同じ印刷設定・スタイル。

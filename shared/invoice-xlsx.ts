@@ -19,6 +19,7 @@ const NOTE_WIDTH = COLUMN_WIDTHS.slice(0, 6).reduce((total, width) => total + wi
 
 const MONEY_FORMAT = '¥#,##0';
 const QUANTITY_FORMAT = '0.###';
+const PERCENT_FORMAT = '0%';
 
 const INK = '1A1F26';
 const MUTED = '5C6673';
@@ -36,6 +37,11 @@ function taxLabel(line: InvoiceLine): string {
 
 function styled(value: XlsxCell, style?: CellStyle): StyledCell {
   return { value, style };
+}
+
+/** 数式セル。`cached` は計算結果のキャッシュ（null なら書かず Excel に計算させる）。 */
+function formulaCell(formula: string, cached: XlsxCell, style?: CellStyle): StyledCell {
+  return { value: cached, style, formula };
 }
 
 /** 全角を2、半角を1として数えた表示幅。Excel の列幅は既定フォントの '0' の幅が1。 */
@@ -100,6 +106,8 @@ const DETAIL_MONEY: CellStyle = {
   border: 'thin',
 };
 const DETAIL_RATE: CellStyle = { font: { size: 9, color: MUTED }, align: 'center', valign: 'center', border: 'thin' };
+/** テンプレートの税率欄。数式で使えるよう数値のパーセント表示（10% は 0.1）にする。 */
+const TEMPLATE_RATE: CellStyle = { ...DETAIL_RATE, numFmt: PERCENT_FORMAT };
 const DETAIL_BLANK: CellStyle = { border: 'thin' };
 const DETAIL_EMPTY: CellStyle = { font: { size: 9, color: FAINT }, align: 'center', valign: 'center', border: 'thin' };
 
@@ -153,19 +161,28 @@ function detailRow(line: InvoiceLine, index: number): SheetRow {
 /** テンプレートに置く空の明細行の数。PDF の帳票と同じ見出し・罫線で、そのまま入力できる。 */
 const TEMPLATE_LINES = 10;
 
-/** テンプレートの1行。値は空のまま、罫線・表示形式・しま模様は請求書の明細と同じにする。 */
-function templateLineRow(index: number): SheetRow {
+/**
+ * テンプレートの1行。入力するセルは空のまま、金額欄は数式にしておく。
+ * 罫線・表示形式・しま模様は請求書の明細と同じ。
+ *
+ * - 金額（税抜）: floor(数量 × 単価)（`lineAmount` と同じ）
+ * - 金額（税込）: 金額（税抜） + floor(金額（税抜） × 税率)（`lineTaxIncluded` と同じ）
+ */
+function templateLineRow(index: number, rowNumber: number): SheetRow {
   const shaded = index % 2 === 1;
   const withStripe = (style: CellStyle): CellStyle => (shaded ? { ...style, fill: STRIPE } : style);
+  const row = rowNumber;
+  const amount = `IF(OR(C${row}="",E${row}=""),"",ROUNDDOWN(ROUND(C${row}*E${row},6),0))`;
+  const taxIncluded = `IF(F${row}="","",F${row}+ROUNDDOWN(ROUND(F${row}*N(G${row}),6),0))`;
   return [
     styled(index + 1, withStripe(DETAIL_NO)),
     styled(null, withStripe(DETAIL_NAME)),
     styled(null, withStripe(DETAIL_QTY)),
     styled(null, withStripe(DETAIL_UNIT)),
     styled(null, withStripe(DETAIL_MONEY)),
-    styled(null, withStripe(DETAIL_MONEY)),
-    styled(null, withStripe(DETAIL_RATE)),
-    styled(null, withStripe(DETAIL_MONEY)),
+    formulaCell(amount, null, withStripe(DETAIL_MONEY)),
+    styled(null, withStripe(TEMPLATE_RATE)),
+    formulaCell(taxIncluded, null, withStripe(DETAIL_MONEY)),
   ];
 }
 
@@ -204,13 +221,17 @@ function spreadMergedStyles(rows: SheetRow[], merges: string[]): void {
 
 /**
  * 請求書テンプレート（空の請求書）の Excel を、PDF 帳票（`server/template.ts`）と同じ
- * 構成の A4 1枚に組む。発行元・登録番号・振込先・備考の初期値は設定から入れ、
- * 請求書番号・日付・宛先・明細は空のまま残す（Excel でそのまま入力できる）。
+ * 構成の A4 1枚に組む。設定の内容は入れず、発行元・宛先・請求書番号・日付・明細を
+ * すべて空のまま残す（Excel でそのまま入力できる）。金額欄は数式にしておく。
  */
-export function invoiceTemplateXlsxSpec(settings: Settings, lineCount = TEMPLATE_LINES): SheetSpec {
+export function invoiceTemplateXlsxSpec(lineCount = TEMPLATE_LINES): SheetSpec {
   const rows: SheetRow[] = [];
   const rowHeights: (number | undefined)[] = [];
   const merges: string[] = [];
+  // 13行目から明細、その次の空行の次が小計・合計（左の備考・振込先より右の行がある場合）。
+  const lastDetailRow = 12 + lineCount;
+  const subtotalRow = lastDetailRow + 2;
+  const totalRow = lastDetailRow + 3;
 
   // 1〜3行目: タイトルと請求書番号・発行日・支払期限（値は空のまま）。
   rows.push([
@@ -255,7 +276,7 @@ export function invoiceTemplateXlsxSpec(settings: Settings, lineCount = TEMPLATE
   rows.push([]);
   rowHeights.push(12);
 
-  // 5〜8行目: 左が宛先（空）、右が発行元（設定の内容）。
+  // 5〜8行目: 左が宛先、右が発行元（どちらも空）。
   rows.push([
     styled(null, TO_NAME),
     null,
@@ -263,7 +284,7 @@ export function invoiceTemplateXlsxSpec(settings: Settings, lineCount = TEMPLATE
     null,
     null,
     null,
-    styled(settings.company_name, FROM_NAME),
+    styled(null, FROM_NAME),
     null,
   ]);
   rowHeights.push(24);
@@ -276,7 +297,7 @@ export function invoiceTemplateXlsxSpec(settings: Settings, lineCount = TEMPLATE
     null,
     null,
     null,
-    styled(settings.address, FROM_LINE),
+    styled(null, FROM_LINE),
     null,
   ]);
   rowHeights.push(14);
@@ -289,7 +310,7 @@ export function invoiceTemplateXlsxSpec(settings: Settings, lineCount = TEMPLATE
     null,
     null,
     null,
-    styled(settings.tel ? `TEL ${settings.tel}` : '', FROM_LINE),
+    styled(null, FROM_LINE),
     null,
   ]);
   rowHeights.push(14);
@@ -302,8 +323,7 @@ export function invoiceTemplateXlsxSpec(settings: Settings, lineCount = TEMPLATE
     null,
     null,
     null,
-    // 登録番号が無ければ何も出さない（issue #151）。
-    styled(settings.registration_no ? `登録番号：${settings.registration_no}` : '', FROM_LINE),
+    styled(null, FROM_LINE),
     null,
   ]);
   rowHeights.push(14);
@@ -312,20 +332,19 @@ export function invoiceTemplateXlsxSpec(settings: Settings, lineCount = TEMPLATE
   rows.push([]);
   rowHeights.push(14);
 
-  // 10行目: ご請求金額。金額は 0 で置き、税抜併記の設定なら「税抜 ¥0」を添える。
-  const bandCell = (value: XlsxCell, extra: CellStyle = {}): StyledCell =>
-    styled(value, { fill: BAND, border: AMOUNT_BAND, valign: 'center', ...extra });
+  // 10行目: ご請求金額。合計（税込）を参照する数式。
+  const bandCell = (value: XlsxCell, extra: CellStyle = {}, formula?: string): StyledCell => {
+    const style: CellStyle = { fill: BAND, border: AMOUNT_BAND, valign: 'center', ...extra };
+    return formula ? formulaCell(formula, value, style) : styled(value, style);
+  };
   rows.push([
     bandCell('ご請求金額', { font: { size: 10, color: MUTED }, align: 'left' }),
     bandCell(null),
     bandCell(null),
-    bandCell(settings.show_net_amount ? '（税込）税抜 ¥0' : '（税込）', {
-      font: { size: 8, color: FAINT },
-      align: 'right',
-    }),
+    bandCell('（税込）', { font: { size: 8, color: FAINT }, align: 'right' }),
     bandCell(null),
     bandCell(null),
-    bandCell(0, { font: { bold: true, size: 18 }, align: 'right', numFmt: MONEY_FORMAT }),
+    bandCell(0, { font: { bold: true, size: 18 }, align: 'right', numFmt: MONEY_FORMAT }, `H${totalRow}`),
     bandCell(null),
   ]);
   rowHeights.push(30);
@@ -350,37 +369,41 @@ export function invoiceTemplateXlsxSpec(settings: Settings, lineCount = TEMPLATE
   // 13行目から空の明細行。高さは固定せず Excel の自動調整に任せる（長い品目名を
   // 入力したときに折り返しへ合わせて行が伸びる。固定すると customHeight で切れる）。
   for (let index = 0; index < lineCount; index += 1) {
-    rows.push(templateLineRow(index));
+    rows.push(templateLineRow(index, 13 + index));
     rowHeights.push(undefined);
   }
 
   rows.push([]);
   rowHeights.push(8);
 
-  // 右に小計・合計（金額は 0）、左に備考・振込先（設定の初期値）。
+  // 右に小計・合計、左に備考・振込先（見出しだけで中身は空）。
+  // 小計は明細の金額（税抜）の合計、合計は小計 + 税率ごとに切り捨てた消費税（`computeTotals` と同じ）。
+  const detailRange = (column: string): string => `${column}13:${column}${lastDetailRow}`;
+  const subtotalFormula = `SUM(${detailRange('F')})`;
+  const totalFormula =
+    `H${subtotalRow}` +
+    `+ROUNDDOWN(ROUND(SUMIF(${detailRange('G')},0.1,${detailRange('F')})*0.1,6),0)` +
+    `+ROUNDDOWN(ROUND(SUMIF(${detailRange('G')},0.08,${detailRange('F')})*0.08,6),0)`;
   const rightRows = [
-    { label: styled('小計（税抜）', TOTAL_LABEL), value: styled(0, TOTAL_VALUE), height: 18 },
-    { label: styled('合計（税込）', GRAND_LABEL), value: styled(0, GRAND_VALUE), height: 24 },
+    {
+      label: styled('小計（税抜）', TOTAL_LABEL),
+      value: formulaCell(subtotalFormula, 0, TOTAL_VALUE),
+      height: 18,
+    },
+    {
+      label: styled('合計（税込）', GRAND_LABEL),
+      value: formulaCell(totalFormula, 0, GRAND_VALUE),
+      height: 24,
+    },
   ];
 
-  const leftRows: { cell: StyledCell; merge: boolean; height: number }[] = [];
-  if (settings.default_note) {
-    leftRows.push({ cell: styled('備考', SIDE_HEADING), merge: true, height: 15 });
-    leftRows.push({
-      cell: styled(settings.default_note, SIDE_BODY),
-      merge: true,
-      height: wrappedHeight(settings.default_note, NOTE_WIDTH, 15, 12),
-    });
-  }
-  if (settings.bank_info) {
-    if (leftRows.length > 0) leftRows.push({ cell: styled(null), merge: false, height: 8 });
-    leftRows.push({ cell: styled('お振込先', SIDE_HEADING), merge: true, height: 15 });
-    leftRows.push({
-      cell: styled(settings.bank_info, SIDE_BODY),
-      merge: true,
-      height: wrappedHeight(settings.bank_info, NOTE_WIDTH, 15, 12),
-    });
-  }
+  const leftRows: { cell: StyledCell; merge: boolean; height: number }[] = [
+    { cell: styled('備考', SIDE_HEADING), merge: true, height: 15 },
+    { cell: styled(null, SIDE_BODY), merge: true, height: 15 },
+    { cell: styled(null), merge: false, height: 8 },
+    { cell: styled('お振込先', SIDE_HEADING), merge: true, height: 15 },
+    { cell: styled(null, SIDE_BODY), merge: true, height: 15 },
+  ];
 
   const blockCount = Math.max(leftRows.length, rightRows.length);
   for (let index = 0; index < blockCount; index += 1) {

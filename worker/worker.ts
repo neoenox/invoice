@@ -909,13 +909,12 @@ app.get('/api/invoices/export.xlsx', async (c) => {
   });
 });
 
-/** 請求書テンプレート（空の請求書）の「Excel」。帳票と同じレイアウトに現在の設定を入れて返す。 */
+/** 請求書テンプレート（空の請求書）の「Excel」。帳票と同じレイアウトの空テンプレートを返す。 */
 app.get('/api/invoices/template.xlsx', async (c) => {
   const owner = await accountUserId(c);
   if (!owner) return c.json({ error: 'ログインが必要です' }, 401);
 
-  const settings = await repo.getSettings(c.env.DB, owner);
-  const body = createStyledXlsx(invoiceTemplateXlsxSpec(settings), '請求書テンプレート');
+  const body = createStyledXlsx(invoiceTemplateXlsxSpec(), '請求書テンプレート');
   return new Response(body, {
     headers: {
       'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',

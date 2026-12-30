@@ -285,9 +285,9 @@ export function createApp(dataDir: string): AppContext {
     res.end(Buffer.from(body));
   });
 
-  /** 請求書テンプレート（空の請求書）の「Excel」。帳票と同じレイアウトに現在の設定を入れて返す。 */
+  /** 請求書テンプレート（空の請求書）の「Excel」。帳票と同じレイアウトの空テンプレートを返す。 */
   app.get('/api/invoices/template.xlsx', (_req, res) => {
-    const body = createStyledXlsx(invoiceTemplateXlsxSpec(getSettings(db)), '請求書テンプレート');
+    const body = createStyledXlsx(invoiceTemplateXlsxSpec(), '請求書テンプレート');
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader(
       'Content-Disposition',
