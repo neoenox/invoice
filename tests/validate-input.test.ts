@@ -24,6 +24,25 @@ describe('数値の読み取り（int）', () => {
   });
 });
 
+describe('取引日時の正規化', () => {
+  it('YYYY-MM-DDTHH:mm と空文字を許す', () => {
+    const lines = normalizeLines([
+      { traded_at: '2026-12-31T14:30', name: '作業', quantity_milli: 1000, unit_price: 1000, tax_rate: 10 },
+      { name: '送料', quantity_milli: 1000, unit_price: 100, tax_rate: 10 },
+    ]);
+    expect(lines.map((line) => line.traded_at)).toEqual(['2026-12-31T14:30', '']);
+  });
+
+  it('形式や日付が正しくなければ 400 にする', () => {
+    const bad = ['2026-02-30T10:00', '2026-12-31 14:30', '2026-12-31T24:00', '<b>x</b>'];
+    for (const traded_at of bad) {
+      expect(() => normalizeLines([{ traded_at, name: '作業', quantity_milli: 1000, unit_price: 1000, tax_rate: 10 }])).toThrow(
+        '取引日時が正しくありません',
+      );
+    }
+  });
+});
+
 describe('税率の既定値（null を 0% にしない）', () => {
   it('明細の tax_rate が null なら 10% になる', () => {
     const [line] = normalizeLines([

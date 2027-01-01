@@ -170,7 +170,7 @@ const SETTINGS: Settings = {
 };
 
 const LINES: InvoiceLine[] = [
-  { item_id: null, name: '作業', quantity_milli: 2500, unit: '式', unit_price: 10000, tax_rate: 10 },
+  { item_id: null, traded_at: '2026-12-31T14:30', name: '作業', quantity_milli: 2500, unit: '式', unit_price: 10000, tax_rate: 10 },
   { item_id: null, name: '飲食料品', quantity_milli: 3000, unit: '個', unit_price: 500, tax_rate: 8 },
   { item_id: null, name: '送料', quantity_milli: 1000, unit: '回', unit_price: 800, tax_rate: 0, tax_category: '非課税' },
 ];
@@ -201,10 +201,10 @@ function build(invoice: Invoice = INVOICE, settings: Settings = SETTINGS): Uint8
 }
 
 describe('invoiceXlsxSpec', () => {
-  it('8列・A4縦・1ページ幅・フッタにページ番号を指定する', () => {
+  it('9列・A4縦・1ページ幅・フッタにページ番号を指定する', () => {
     const spec = invoiceXlsxSpec(INVOICE, SETTINGS);
 
-    expect(spec.columnWidths).toEqual([5, 27, 8, 7, 11, 12, 8, 14]);
+    expect(spec.columnWidths).toEqual([17, 5, 27, 8, 7, 11, 12, 8, 14]);
     expect(spec.page).toEqual({
       paperSize: 9,
       orientation: 'portrait',
@@ -257,21 +257,23 @@ describe('invoiceXlsxSpec', () => {
       text('F13'),
       text('G13'),
       text('H13'),
-    ]).toEqual(['No.', '品目', '数量', '単位', '単価（税抜）', '金額（税抜）', '税率', '金額（税込）']);
+      text('I13'),
+    ]).toEqual(['取引日時', 'No.', '品目', '数量', '単位', '単価（税抜）', '金額（税抜）', '税率', '金額（税込）']);
     expect([
-      number('A14'),
-      text('B14'),
-      number('C14'),
-      text('D14'),
-      number('E14'),
+      text('A14'),
+      number('B14'),
+      text('C14'),
+      number('D14'),
+      text('E14'),
       number('F14'),
-      text('G14'),
-      number('H14'),
-    ]).toEqual([1, '作業', 2.5, '式', 10000, 25000, '10%', 27500]);
-    expect(text('G15')).toBe('8%※');
-    expect(text('G16')).toBe('非課税');
+      number('G14'),
+      text('H14'),
+      number('I14'),
+    ]).toEqual(['2026/12/31 14:30', 1, '作業', 2.5, '式', 10000, 25000, '10%', 27500]);
+    expect(text('H15')).toBe('8%※');
+    expect(text('H16')).toBe('非課税');
     // 税込金額は行ごとに税額を出して足す（10%: 27500 / 8%: 1620 / 非課税: 800）。
-    expect([number('H14'), number('H15'), number('H16')]).toEqual([27500, 1620, 800]);
+    expect([number('I14'), number('I15'), number('I16')]).toEqual([27500, 1620, 800]);
 
     // 17行目が空行、18行目から小計・税率ごとの対価額と税額・合計（右）と備考・振込先・注記（左）。
     expect([text('F18'), number('H18')]).toEqual(['小計（税抜）', 27300]);
@@ -298,23 +300,23 @@ describe('invoiceXlsxSpec', () => {
 
     expect(merged).toEqual([
       'A1:D1',
-      'F1:H1',
+      'F1:I1',
       'A2:D2',
-      'F2:H2',
-      'F3:H3',
+      'F2:I2',
+      'F3:I3',
       'A5:C5',
-      'F5:H5',
+      'F5:I5',
       'A6:E6',
-      'F6:H6',
+      'F6:I6',
       'A7:E7',
-      'F7:H7',
+      'F7:I7',
       'A8:E8',
-      'F8:H8',
+      'F8:I8',
       'A9:E9',
-      'F9:H9',
+      'F9:I9',
       'A11:C11',
       'D11:F11',
-      'G11:H11',
+      'G11:I11',
       'A18:E18',
       'F18:G18',
       'A19:E19',
@@ -379,13 +381,13 @@ describe('invoiceXlsxSpec', () => {
     expect([cells.get('F22')?.text, cells.get('H22')?.number]).toEqual(['合計（税込）', 600]);
   });
 
-  it('明細が0件のときは「明細が未入力です」を A:H に中央表示する', () => {
+  it('明細が0件のときは「明細が未入力です」を A:I に中央表示する', () => {
     const invoice = { ...INVOICE, lines: [], totals: computeTotals([]) };
     const spec = invoiceXlsxSpec(invoice, SETTINGS);
     const cells = cellsOf(partOf(build(invoice), 'xl/worksheets/sheet1.xml'));
 
     expect(cells.get('A14')?.text).toBe('明細が未入力です');
-    expect(spec.merges).toContain('A14:H14');
+    expect(spec.merges).toContain('A14:I14');
     expect(spec.rowHeights?.[13]).toBe(36);
   });
 });
@@ -399,10 +401,10 @@ describe('invoiceTemplateXlsxSpec', () => {
     return createStyledXlsx(invoiceTemplateXlsxSpec(), '請求書テンプレート');
   }
 
-  it('8列・A4縦・1ページ幅・フッタの印刷設定は請求書の Excel と同じ', () => {
+  it('9列・A4縦・1ページ幅・フッタの印刷設定は請求書の Excel と同じ', () => {
     const spec = invoiceTemplateXlsxSpec();
 
-    expect(spec.columnWidths).toEqual([5, 27, 8, 7, 11, 12, 8, 14]);
+    expect(spec.columnWidths).toEqual([17, 5, 27, 8, 7, 11, 12, 8, 14]);
     expect(spec.page).toEqual(invoiceXlsxSpec(INVOICE, SETTINGS).page);
   });
 
@@ -440,17 +442,18 @@ describe('invoiceTemplateXlsxSpec', () => {
       text('F13'),
       text('G13'),
       text('H13'),
-    ]).toEqual(['No.', '品目', '数量', '単位', '単価（税抜）', '金額（税抜）', '税率', '金額（税込）']);
+      text('I13'),
+    ]).toEqual(['取引日時', 'No.', '品目', '数量', '単位', '単価（税抜）', '金額（税抜）', '税率', '金額（税込）']);
 
     // 14〜23行目は空の明細行（No だけ入る）。品目・金額は空。
-    expect(number('A14')).toBe(1);
-    expect(number('A23')).toBe(10);
-    expect(text('B14')).toBe(null);
-    expect(text('F14')).toBe(null);
-    expect(text('H14')).toBe(null);
-    expect(sheet).toContain('<c r="B14" s=');
-    expect(sheet).toContain('<c r="H23" s=');
-    expect(text('B24')).toBe(null);
+    expect(number('B14')).toBe(1);
+    expect(number('B23')).toBe(10);
+    expect(text('C14')).toBe(null);
+    expect(text('G14')).toBe(null);
+    expect(text('I14')).toBe(null);
+    expect(sheet).toContain('<c r="C14" s=');
+    expect(sheet).toContain('<c r="I23" s=');
+    expect(text('C24')).toBe(null);
 
     // 合計欄（25行目が小計、26行目が合計）。金額は 0。
     expect([text('F25'), number('H25')]).toEqual(['小計（税抜）', 0]);
@@ -470,23 +473,23 @@ describe('invoiceTemplateXlsxSpec', () => {
 
     expect(merged).toEqual([
       'A1:D1',
-      'F1:H1',
+      'F1:I1',
       'A2:D2',
-      'F2:H2',
-      'F3:H3',
+      'F2:I2',
+      'F3:I3',
       'A5:C5',
-      'F5:H5',
+      'F5:I5',
       'A6:E6',
-      'F6:H6',
+      'F6:I6',
       'A7:E7',
-      'F7:H7',
+      'F7:I7',
       'A8:E8',
-      'F8:H8',
+      'F8:I8',
       'A9:E9',
-      'F9:H9',
+      'F9:I9',
       'A11:C11',
       'D11:F11',
-      'G11:H11',
+      'G11:I11',
       'A25:E25',
       'F25:G25',
       'A26:E26',
@@ -509,20 +512,20 @@ describe('invoiceTemplateXlsxSpec', () => {
     const tables = styleTables(partOf(bytes, 'xl/styles.xml'));
     const style = (ref: string) => styleOf(tables, cells.get(ref)!);
 
-    expect(cells.get('B14')?.styleId).toBeGreaterThan(0);
-    expect(style('B14').border).not.toContain('<left style="thin">');
-    expect(style('B14').border).toContain('<bottom style="thin">');
-    expect(style('B14').fill).not.toContain('solid');
+    expect(cells.get('C14')?.styleId).toBeGreaterThan(0);
+    expect(style('C14').border).not.toContain('<left style="thin">');
+    expect(style('C14').border).toContain('<bottom style="thin">');
+    expect(style('C14').fill).not.toContain('solid');
     // 2行目（15行目）は薄い背景。
-    expect(style('B15').fill).toContain('FFFAFBFC');
-    expect(style('E14').numFmt).toBe('¥#,##0');
+    expect(style('C15').fill).toContain('FFFAFBFC');
     expect(style('F14').numFmt).toBe('¥#,##0');
-    expect(style('C14').numFmt).toBe('0.###');
-    expect(style('H23').numFmt).toBe('¥#,##0');
+    expect(style('G14').numFmt).toBe('¥#,##0');
+    expect(style('D14').numFmt).toBe('0.###');
+    expect(style('I23').numFmt).toBe('¥#,##0');
     // 見出しは下罫線だけ（縦罫線なし）。
-    expect(style('B13').border).toContain('<bottom style="medium">');
-    expect(style('B13').border).not.toContain('<left style="thin">');
-    expect(style('B13').border).not.toContain('<right style="thin">');
+    expect(style('C13').border).toContain('<bottom style="medium">');
+    expect(style('C13').border).not.toContain('<left style="thin">');
+    expect(style('C13').border).not.toContain('<right style="thin">');
     // 合計行は塗り + 太字。
     expect(style('F26').fill).toContain('FFF3F5F8');
     expect(style('F26').font).toContain('<b/>');
@@ -565,22 +568,22 @@ describe('invoiceTemplateXlsxSpec', () => {
     const cells = cellsOf(sheet);
 
     // 金額（税抜）= floor(数量 × 単価)、金額（税込）= 金額（税抜）+ floor(金額（税抜）× 税率)。
-    expect(formulas.get('F14')).toBe('IF(OR(C14="",E14=""),"",ROUNDDOWN(ROUND(C14*E14,6),0))');
-    expect(formulas.get('F23')).toBe('IF(OR(C23="",E23=""),"",ROUNDDOWN(ROUND(C23*E23,6),0))');
-    expect(formulas.get('H14')).toBe('IF(F14="","",F14+ROUNDDOWN(ROUND(F14*N(G14),6),0))');
-    expect(formulas.get('H23')).toBe('IF(F23="","",F23+ROUNDDOWN(ROUND(F23*N(G23),6),0))');
+    expect(formulas.get('G14')).toBe('IF(OR(D14="",F14=""),"",ROUNDDOWN(ROUND(D14*F14,6),0))');
+    expect(formulas.get('G23')).toBe('IF(OR(D23="",F23=""),"",ROUNDDOWN(ROUND(D23*F23,6),0))');
+    expect(formulas.get('I14')).toBe('IF(G14="","",G14+ROUNDDOWN(ROUND(G14*N(H14),6),0))');
+    expect(formulas.get('I23')).toBe('IF(G23="","",G23+ROUNDDOWN(ROUND(G23*N(H23),6),0))');
     // 入力前の行はキャッシュを書かない（Excel が開いたときに計算する）。
-    expect(sheet).toContain('<c r="F14"');
-    expect(sheet).not.toMatch(/<c r="F14"[^>]*><f>[^<]*<\/f><v>/);
-    expect(cells.get('F14')?.text ?? null).toBe(null);
+    expect(sheet).toContain('<c r="G14"');
+    expect(sheet).not.toMatch(/<c r="G14"[^>]*><f>[^<]*<\/f><v>/);
+    expect(cells.get('G14')?.text ?? null).toBe(null);
 
     // 税率は数値のパーセント表示（0%）。SUMIF で税率ごとに集計できる。
-    expect(styleOf(styleTables(partOf(bytes, 'xl/styles.xml')), cells.get('G14')!).numFmt).toBe('0%');
+    expect(styleOf(styleTables(partOf(bytes, 'xl/styles.xml')), cells.get('H14')!).numFmt).toBe('0%');
 
     // 小計 = 明細の金額（税抜）の合計、合計 = 小計 + 税率ごとに切り捨てた消費税。
-    expect(formulas.get('H25')).toBe('SUM(F14:F23)');
+    expect(formulas.get('H25')).toBe('SUM(G14:G23)');
     expect(formulas.get('H26')).toBe(
-      'H25+ROUNDDOWN(ROUND(SUMIF(G14:G23,0.1,F14:F23)*0.1,6),0)+ROUNDDOWN(ROUND(SUMIF(G14:G23,0.08,F14:F23)*0.08,6),0)',
+      'H25+ROUNDDOWN(ROUND(SUMIF(H14:H23,0.1,G14:G23)*0.1,6),0)+ROUNDDOWN(ROUND(SUMIF(H14:H23,0.08,G14:G23)*0.08,6),0)',
     );
     expect(formulas.get('G11')).toBe('H26');
     expect([cells.get('H25')?.number, cells.get('H26')?.number, cells.get('G11')?.number]).toEqual([0, 0, 0]);
@@ -638,17 +641,17 @@ describe('createStyledXlsx + invoiceXlsxSpec', () => {
     expect(style('H11').fill).toContain('FFF3F5F8');
     expect(style('A11').border).toContain('<bottom style="thin">');
     // 明細の見出しは太字 + 背景 + 下罫線 medium だけ（縦罫線なし）。
-    expect(style('B13').font).toContain('<b/>');
-    expect(style('B13').fill).toContain('FFEEF1F5');
-    expect(style('B13').border).toContain('<bottom style="medium">');
-    expect(style('B13').border).not.toContain('<left style="thin">');
-    expect(style('B13').border).not.toContain('<right style="thin">');
+    expect(style('C13').font).toContain('<b/>');
+    expect(style('C13').fill).toContain('FFEEF1F5');
+    expect(style('C13').border).toContain('<bottom style="medium">');
+    expect(style('C13').border).not.toContain('<left style="thin">');
+    expect(style('C13').border).not.toContain('<right style="thin">');
     // 明細は下罫線 thin だけ。偶数行（15行目）は薄い背景、金額（税抜）は太字。
-    expect(style('H14').border).toContain('<bottom style="thin">');
-    expect(style('H14').border).not.toContain('<left style="thin">');
-    expect(style('B14').fill).not.toContain('solid');
-    expect(style('B15').fill).toContain('FFFAFBFC');
-    expect(style('F14').font).toContain('<b/>');
+    expect(style('I14').border).toContain('<bottom style="thin">');
+    expect(style('I14').border).not.toContain('<left style="thin">');
+    expect(style('C14').fill).not.toContain('solid');
+    expect(style('C15').fill).toContain('FFFAFBFC');
+    expect(style('G14').font).toContain('<b/>');
     // 合計行は塗り + 上罫線 medium、11.25pt 太字（24行目）。下罫線は引かない。
     expect(style('F24').fill).toContain('FFF3F5F8');
     expect(style('F24').border).toContain('<top style="medium">');
@@ -660,18 +663,19 @@ describe('createStyledXlsx + invoiceXlsxSpec', () => {
     // 金額・数量は数値セル + 表示形式。
     expect(cells.get('G11')).toMatchObject({ number: 29920, text: null });
     expect(style('G11').numFmt).toBe('¥#,##0');
-    expect(style('F14').numFmt).toBe('¥#,##0');
+    expect(style('G14').numFmt).toBe('¥#,##0');
     expect(style('H23').numFmt).toBe('¥#,##0');
-    expect(style('C14').numFmt).toBe('0.###');
-    expect(cells.get('C14')?.number).toBe(2.5);
+    expect(style('D14').numFmt).toBe('0.###');
+    expect(cells.get('D14')?.number).toBe(2.5);
   });
 
   it('列幅・行の高さ・印刷設定・フッタをシート XML に正しい順序で入れる', () => {
     const sheet = partOf(build(), 'xl/worksheets/sheet1.xml');
 
-    expect(sheet).toContain('<col min="1" max="1" width="5" customWidth="1"/>');
-    expect(sheet).toContain('<col min="2" max="2" width="27" customWidth="1"/>');
-    expect(sheet).toContain('<col min="8" max="8" width="14" customWidth="1"/>');
+    expect(sheet).toContain('<col min="1" max="1" width="17" customWidth="1"/>');
+    expect(sheet).toContain('<col min="2" max="2" width="5" customWidth="1"/>');
+    expect(sheet).toContain('<col min="3" max="3" width="27" customWidth="1"/>');
+    expect(sheet).toContain('<col min="9" max="9" width="14" customWidth="1"/>');
     // 画面のグリッド線を隠して帳票らしく見せる。
     expect(sheet).toContain('<sheetView showGridLines="0" workbookViewId="0"></sheetView>');
     // 帳票の余白に合わせた行の高さ。

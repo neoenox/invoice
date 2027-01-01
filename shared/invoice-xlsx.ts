@@ -1,21 +1,21 @@
-import { computeTotals, formatDateJa, formatMoney, formatQuantity, lineAmount, lineTaxIncluded } from './calc';
+import { computeTotals, formatDateJa, formatMoney, formatQuantity, formatTradedAt, lineAmount, lineTaxIncluded } from './calc';
 import type { Invoice, InvoiceLine, Settings } from './types';
 import type { CellStyle, SheetRow, SheetSpec, StyledCell, XlsxCell } from './xlsx';
 
 /**
  * 請求書1件の Excel を、PDF 帳票（`server/template.ts`）と同じ構成の A4 1枚に組む。
  *
- * 8列（A〜H）: タイトル・請求書番号・宛先/発行元・ご請求金額・明細・小計/消費税/合計・
+ * 9列（A〜I）: タイトル・請求書番号・宛先/発行元・ご請求金額・明細・小計/消費税/合計・
  * 備考/振込先。PDF 帳票の CSS（罫線・余白・文字サイズ・色・行の流れ）に合わせ、
  * 表は横罫線だけ、金額帯と合計欄は PDF と同じ背景色・位置にする。
  * セル結合・フォント・金額書式・印刷設定まで `SheetSpec` で指定し、
  * `createStyledXlsx` が `.xlsx` にする。金額は数値セル（`¥#,##0`）なので Excel で再計算できる。
  */
 
-/** 列幅。A=No、B=品目、C=数量、D=単位、E=単価、F=金額（税抜）、G=税率、H=金額（税込）。 */
-const COLUMN_WIDTHS = [5, 27, 8, 7, 11, 12, 8, 14];
+/** 列幅。A=取引日時、B=No、C=品目、D=数量、E=単位、F=単価、G=金額（税抜）、H=税率、I=金額（税込）。 */
+const COLUMN_WIDTHS = [17, 5, 27, 8, 7, 11, 12, 8, 14];
 /** 品目名の列幅。折り返し行数の見積もりにも使う。 */
-const NAME_WIDTH = COLUMN_WIDTHS[1] as number;
+const NAME_WIDTH = COLUMN_WIDTHS[2] as number;
 /** A〜E を結合したときの幅（備考・振込先・注記の折り返し行数を見積もる）。 */
 const NOTE_WIDTH = COLUMN_WIDTHS.slice(0, 5).reduce((total, width) => total + width, 0);
 
@@ -119,6 +119,12 @@ const HEADER_CENTER: CellStyle = { ...HEADER_BASE, align: 'center' };
 
 /** 明細行は縦罫線なし・下罫線だけ（帳票の表と同じ）。 */
 const DETAIL_ROW_BORDER: CellStyle['border'] = { bottom: 'thin' };
+const DETAIL_TRADED: CellStyle = {
+  font: { size: 8.5, color: DARK },
+  align: 'left',
+  valign: 'center',
+  border: DETAIL_ROW_BORDER,
+};
 const DETAIL_NO: CellStyle = {
   font: { size: 9, color: FAINT },
   align: 'right',
@@ -215,6 +221,7 @@ function detailRow(line: InvoiceLine, index: number): SheetRow {
   const shaded = index % 2 === 1;
   const withStripe = (style: CellStyle): CellStyle => (shaded ? { ...style, fill: STRIPE } : style);
   return [
+    styled(formatTradedAt(line.traded_at ?? ''), withStripe(DETAIL_TRADED)),
     styled(index + 1, withStripe(DETAIL_NO)),
     styled(line.name, withStripe(DETAIL_NAME)),
     styled(Number(formatQuantity(line.quantity_milli)), withStripe(DETAIL_QTY)),
@@ -242,9 +249,10 @@ const TEMPLATE_LINES = 10;
 function templateLineRow(index: number, rowNumber: number): SheetRow {
   const shaded = index % 2 === 1;
   const withStripe = (style: CellStyle): CellStyle => (shaded ? { ...style, fill: STRIPE } : style);
-  const amount = `IF(OR(C${rowNumber}="",E${rowNumber}=""),"",ROUNDDOWN(ROUND(C${rowNumber}*E${rowNumber},6),0))`;
-  const taxIncluded = `IF(F${rowNumber}="","",F${rowNumber}+ROUNDDOWN(ROUND(F${rowNumber}*N(G${rowNumber}),6),0))`;
+  const amount = `IF(OR(D${rowNumber}="",F${rowNumber}=""),"",ROUNDDOWN(ROUND(D${rowNumber}*F${rowNumber},6),0))`;
+  const taxIncluded = `IF(G${rowNumber}="","",G${rowNumber}+ROUNDDOWN(ROUND(G${rowNumber}*N(H${rowNumber}),6),0))`;
   return [
+    styled(null, withStripe(DETAIL_TRADED)),
     styled(index + 1, withStripe(DETAIL_NO)),
     styled(null, withStripe(DETAIL_NAME)),
     styled(null, withStripe(DETAIL_QTY)),
@@ -315,9 +323,10 @@ function pushHeaderRows(
     styled(values.number, META_VALUE),
     null,
     null,
+    null,
   ]);
   rowHeights.push(31);
-  merges.push('A1:D1', 'F1:H1');
+  merges.push('A1:D1', 'F1:I1');
 
   rows.push([
     styled('INVOICE', TITLE_EN),
@@ -328,9 +337,10 @@ function pushHeaderRows(
     styled(values.issued, META_VALUE),
     null,
     null,
+    null,
   ]);
   rowHeights.push(12);
-  merges.push('A2:D2', 'F2:H2');
+  merges.push('A2:D2', 'F2:I2');
 
   rows.push([
     null,
@@ -341,9 +351,10 @@ function pushHeaderRows(
     styled(values.due, META_VALUE),
     null,
     null,
+    null,
   ]);
   rowHeights.push(12);
-  merges.push('F3:H3');
+  merges.push('F3:I3');
 
   rows.push([]);
   rowHeights.push(14);
@@ -352,6 +363,7 @@ function pushHeaderRows(
 /** 明細の見出し行（13行目固定）。 */
 function headerRow(): SheetRow {
   return [
+    styled('取引日時', HEADER_LEFT),
     styled('No.', HEADER_RIGHT),
     styled('品目', HEADER_LEFT),
     styled('数量', HEADER_RIGHT),
@@ -380,6 +392,7 @@ function amountRow(
     null,
     null,
     valueCell,
+    null,
     null,
   ];
 }
@@ -421,6 +434,7 @@ function pushSummaryBlock(
       right ? right.label : null,
       null,
       right ? right.value : null,
+      null,
     ]);
     if (left?.merge) merges.push(`A${rowNumber}:E${rowNumber}`);
     if (right) merges.push(`F${rowNumber}:G${rowNumber}`);
@@ -523,9 +537,9 @@ export function invoiceTemplateXlsxSpec(lineCount = TEMPLATE_LINES): SheetSpec {
   pushHeaderRows(rows, rowHeights, merges, { number: null, issued: null, due: null });
 
   // 5〜9行目: 左が宛先（5行）、右が発行元（5行）。どちらも空のまま。
-  rows.push([styled(null, TO_NAME), null, null, null, null, styled(null, FROM_NAME), null, null]);
+  rows.push([styled(null, TO_NAME), null, null, null, null, styled(null, FROM_NAME), null, null, null]);
   rowHeights.push(26);
-  merges.push('A5:C5', 'F5:H5');
+  merges.push('A5:C5', 'F5:I5');
   for (const rowNumber of [6, 7, 8, 9]) {
     rows.push([
       styled(null, rowNumber === 6 ? TO_DEPT : TO_LINE),
@@ -536,9 +550,10 @@ export function invoiceTemplateXlsxSpec(lineCount = TEMPLATE_LINES): SheetSpec {
       styled(null, FROM_LINE),
       null,
       null,
+      null,
     ]);
     rowHeights.push(14);
-    merges.push(`A${rowNumber}:E${rowNumber}`, `F${rowNumber}:H${rowNumber}`);
+    merges.push(`A${rowNumber}:E${rowNumber}`, `F${rowNumber}:I${rowNumber}`);
   }
 
   rows.push([]);
@@ -553,7 +568,7 @@ export function invoiceTemplateXlsxSpec(lineCount = TEMPLATE_LINES): SheetSpec {
 
   rows.push(amountRow('ご請求金額', '（税込）', 0, AMOUNT_VALUE, `H${totalRow}`));
   rowHeights.push(46);
-  merges.push('A11:C11', 'D11:F11', 'G11:H11');
+  merges.push('A11:C11', 'D11:F11', 'G11:I11');
 
   rows.push([]);
   rowHeights.push(12);
@@ -575,11 +590,11 @@ export function invoiceTemplateXlsxSpec(lineCount = TEMPLATE_LINES): SheetSpec {
   // 右に小計・合計、左に備考・振込先（見出しだけで中身は空）。
   // 小計は明細の金額（税抜）の合計、合計は小計 + 税率ごとに切り捨てた消費税（`computeTotals` と同じ）。
   const detailRange = (column: string): string => `${column}${firstDetailRow}:${column}${lastDetailRow}`;
-  const subtotalFormula = `SUM(${detailRange('F')})`;
+  const subtotalFormula = `SUM(${detailRange('G')})`;
   const totalFormula =
     `H${subtotalRow}` +
-    `+ROUNDDOWN(ROUND(SUMIF(${detailRange('G')},0.1,${detailRange('F')})*0.1,6),0)` +
-    `+ROUNDDOWN(ROUND(SUMIF(${detailRange('G')},0.08,${detailRange('F')})*0.08,6),0)`;
+    `+ROUNDDOWN(ROUND(SUMIF(${detailRange('H')},0.1,${detailRange('G')})*0.1,6),0)` +
+    `+ROUNDDOWN(ROUND(SUMIF(${detailRange('H')},0.08,${detailRange('G')})*0.08,6),0)`;
   const rightStyles = [totalStyles(0, false), totalStyles(1, true)];
   const rightRows: RightBlockRow[] = [
     {
@@ -662,6 +677,7 @@ export function invoiceXlsxSpec(invoice: Invoice, settings: Settings): SheetSpec
       from ? styled(from.text, from.style) : null,
       null,
       null,
+      null,
     ]);
     const height = index === 0 ? 26 : 14;
     rowHeights.push(height);
@@ -669,7 +685,7 @@ export function invoiceXlsxSpec(invoice: Invoice, settings: Settings): SheetSpec
       // 宛先の下線は名前の長さに合わせた幅（帳票の .to-name は min-width 60% なので A:C）。
       merges.push(index === 0 ? `A${rowNumber}:C${rowNumber}` : `A${rowNumber}:E${rowNumber}`);
     }
-    if (from) merges.push(`F${rowNumber}:H${rowNumber}`);
+    if (from) merges.push(`F${rowNumber}:I${rowNumber}`);
   }
 
   rows.push([]);
@@ -685,7 +701,7 @@ export function invoiceXlsxSpec(invoice: Invoice, settings: Settings): SheetSpec
   merges.push(
     `A${amountRowNumber}:C${amountRowNumber}`,
     `D${amountRowNumber}:F${amountRowNumber}`,
-    `G${amountRowNumber}:H${amountRowNumber}`,
+    `G${amountRowNumber}:I${amountRowNumber}`,
   );
 
   rows.push([]);
@@ -698,9 +714,9 @@ export function invoiceXlsxSpec(invoice: Invoice, settings: Settings): SheetSpec
   // 明細。品目が長ければ折り返しに合わせて行を伸ばす。
   if (invoice.lines.length === 0) {
     const rowNumber = rows.length + 1;
-    rows.push([styled('明細が未入力です', DETAIL_EMPTY), null, null, null, null, null, null, null]);
+    rows.push([styled('明細が未入力です', DETAIL_EMPTY), null, null, null, null, null, null, null, null]);
     rowHeights.push(36);
-    merges.push(`A${rowNumber}:H${rowNumber}`);
+    merges.push(`A${rowNumber}:I${rowNumber}`);
   }
   for (const [index, line] of invoice.lines.entries()) {
     rows.push(detailRow(line, index));

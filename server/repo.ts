@@ -27,6 +27,7 @@ interface LineRow {
   id: number;
   invoice_id: number;
   item_id: number | null;
+  traded_at: string | null;
   name: string;
   quantity_milli: number;
   unit: string;
@@ -172,6 +173,7 @@ function toLine(row: LineRow): InvoiceLine {
   return {
     id: row.id,
     item_id: row.item_id,
+    traded_at: row.traded_at ?? '',
     name: row.name,
     quantity_milli: row.quantity_milli,
     unit: row.unit,
@@ -290,6 +292,7 @@ function invoiceContent(value: Invoice | InvoiceInput): string {
     value.note,
     value.lines.map((line) => [
       line.item_id ?? null,
+      line.traded_at ?? '',
       line.name,
       line.quantity_milli,
       line.unit,
@@ -344,14 +347,15 @@ export function saveInvoice(
 
     db.prepare('DELETE FROM invoice_lines WHERE invoice_id = ?').run(id);
     const insert = db.prepare(
-      `INSERT INTO invoice_lines (invoice_id, position, item_id, name, quantity_milli, unit, unit_price, tax_rate, tax_category)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO invoice_lines (invoice_id, position, item_id, traded_at, name, quantity_milli, unit, unit_price, tax_rate, tax_category)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     input.lines.forEach((line, index) => {
       insert.run(
         id,
         index,
         line.item_id,
+        line.traded_at ?? '',
         line.name,
         line.quantity_milli,
         line.unit,
@@ -392,14 +396,15 @@ export function duplicateInvoice(db: DatabaseSync, id: number): Invoice | null {
       );
     const newId = Number(result.lastInsertRowid);
     const insert = db.prepare(
-      `INSERT INTO invoice_lines (invoice_id, position, item_id, name, quantity_milli, unit, unit_price, tax_rate, tax_category)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO invoice_lines (invoice_id, position, item_id, traded_at, name, quantity_milli, unit, unit_price, tax_rate, tax_category)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     source.lines.forEach((line, index) => {
       insert.run(
         newId,
         index,
         line.item_id,
+        line.traded_at ?? '',
         line.name,
         line.quantity_milli,
         line.unit,
