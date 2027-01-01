@@ -72,6 +72,8 @@ const EMPTY_SETTINGS: Settings = {
   bank_info: '',
   default_note: '',
   show_net_amount: 0,
+  show_issue_date: 1,
+  show_due_date: 1,
   logo_file: null,
   hanko_file: null,
 };
@@ -88,6 +90,8 @@ export async function getSettings(db: D1Database, owner: number): Promise<Settin
     bank_info: row.bank_info,
     default_note: row.default_note,
     show_net_amount: row.show_net_amount ?? 0,
+    show_issue_date: row.show_issue_date ?? 1,
+    show_due_date: row.show_due_date ?? 1,
     logo_file: row.logo_file ?? null,
     hanko_file: row.hanko_file ?? null,
   };
@@ -116,6 +120,8 @@ export async function updateSettings(
       bank_info: patch.bank_info ?? before.bank_info,
       default_note: patch.default_note ?? before.default_note,
       show_net_amount: patch.show_net_amount ?? before.show_net_amount,
+      show_issue_date: patch.show_issue_date ?? before.show_issue_date,
+      show_due_date: patch.show_due_date ?? before.show_due_date,
       logo_file: patch.logo_file !== undefined ? patch.logo_file : before.logo_file,
       hanko_file: patch.hanko_file !== undefined ? patch.hanko_file : before.hanko_file,
     };
@@ -145,7 +151,9 @@ export async function updateSettings(
              registration_no = COALESCE(?, registration_no),
              bank_info = COALESCE(?, bank_info),
              default_note = COALESCE(?, default_note),
-             show_net_amount = COALESCE(?, show_net_amount)
+             show_net_amount = COALESCE(?, show_net_amount),
+             show_issue_date = COALESCE(?, show_issue_date),
+             show_due_date = COALESCE(?, show_due_date)
            WHERE user_id = ?`,
         )
         .bind(
@@ -157,6 +165,8 @@ export async function updateSettings(
           patch.bank_info ?? null,
           patch.default_note ?? null,
           patch.show_net_amount ?? null,
+          patch.show_issue_date ?? null,
+          patch.show_due_date ?? null,
           owner,
         ),
       ...images,

@@ -37,6 +37,10 @@ export interface Settings {
   default_note: string;
   /** 1 ならご請求金額に税抜金額を併記する（0 は税込だけ）。 */
   show_net_amount: number;
+  /** 1 なら帳票に発行日を表示する（0 は非表示）。 */
+  show_issue_date: number;
+  /** 1 なら帳票に支払期限を表示する（0 は非表示）。 */
+  show_due_date: number;
   logo_file: string | null;
   hanko_file: string | null;
 }

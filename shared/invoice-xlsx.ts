@@ -312,8 +312,17 @@ function pushHeaderRows(
   rows: SheetRow[],
   rowHeights: (number | undefined)[],
   merges: string[],
-  values: { number: XlsxCell; issued: XlsxCell; due: XlsxCell },
+  values: {
+    number: XlsxCell;
+    issued: XlsxCell;
+    due: XlsxCell;
+    /** false なら発行日の行の中身を出さない（左側のタイトルは残す）。 */
+    showIssue?: boolean;
+    showDue?: boolean;
+  },
 ): void {
+  const showIssue = values.showIssue !== false;
+  const showDue = values.showDue !== false;
   rows.push([
     styled('請 求 書', TITLE),
     null,
@@ -333,8 +342,8 @@ function pushHeaderRows(
     null,
     null,
     null,
-    styled('発行日', META_LABEL),
-    styled(values.issued, META_VALUE),
+    showIssue ? styled('発行日', META_LABEL) : null,
+    showIssue ? styled(values.issued, META_VALUE) : null,
     null,
     null,
     null,
@@ -347,8 +356,8 @@ function pushHeaderRows(
     null,
     null,
     null,
-    styled('支払期限', META_LABEL),
-    styled(values.due, META_VALUE),
+    showDue ? styled('支払期限', META_LABEL) : null,
+    showDue ? styled(values.due, META_VALUE) : null,
     null,
     null,
     null,
@@ -534,7 +543,7 @@ export function invoiceTemplateXlsxSpec(lineCount = TEMPLATE_LINES): SheetSpec {
   const rowHeights: (number | undefined)[] = [];
   const merges: string[] = [];
 
-  pushHeaderRows(rows, rowHeights, merges, { number: null, issued: null, due: null });
+  pushHeaderRows(rows, rowHeights, merges, { number: null, issued: null, due: null, showIssue: true, showDue: true });
 
   // 5〜9行目: 左が宛先（5行）、右が発行元（5行）。どちらも空のまま。
   rows.push([styled(null, TO_NAME), null, null, null, null, styled(null, FROM_NAME), null, null, null]);
@@ -644,6 +653,8 @@ export function invoiceXlsxSpec(invoice: Invoice, settings: Settings): SheetSpec
     number: invoice.number,
     issued: formatDateJa(invoice.issue_date),
     due: formatDateJa(invoice.due_date),
+    showIssue: settings.show_issue_date !== 0,
+    showDue: settings.show_due_date !== 0,
   });
 
   // 5行目から宛先（左）と発行元（右）。PDF と同じく空の項目は行ごと出さない。

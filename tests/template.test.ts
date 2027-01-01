@@ -16,6 +16,8 @@ const settings: Settings = {
   bank_info: '',
   default_note: '',
   show_net_amount: 0,
+  show_issue_date: 1,
+  show_due_date: 1,
   logo_file: null,
   hanko_file: null,
 };

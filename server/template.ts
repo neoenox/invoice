@@ -103,6 +103,18 @@ export function renderInvoiceHtml(invoice: InvoiceInput, settings: Settings, opt
     .filter(Boolean)
     .join('\n      ');
 
+  const metaRows = [
+    `<tr><th>請求書番号</th><td>${esc(invoice.number)}</td></tr>`,
+    settings.show_issue_date !== 0
+      ? `<tr><th>発行日</th><td>${esc(formatDateJa(invoice.issue_date))}</td></tr>`
+      : '',
+    settings.show_due_date !== 0
+      ? `<tr><th>支払期限</th><td>${esc(formatDateJa(invoice.due_date))}</td></tr>`
+      : '',
+  ]
+    .filter(Boolean)
+    .join('\n      ');
+
   return `<!doctype html>
 <html lang="ja">
 <head>
@@ -188,9 +200,7 @@ export function renderInvoiceHtml(invoice: InvoiceInput, settings: Settings, opt
       <div class="en">INVOICE</div>
     </div>
     <table class="meta">
-      <tr><th>請求書番号</th><td>${esc(invoice.number)}</td></tr>
-      <tr><th>発行日</th><td>${esc(formatDateJa(invoice.issue_date))}</td></tr>
-      <tr><th>支払期限</th><td>${esc(formatDateJa(invoice.due_date))}</td></tr>
+      ${metaRows}
     </table>
   </div>
 

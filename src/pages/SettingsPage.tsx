@@ -50,6 +50,8 @@ export function SettingsPage() {
       logoCleared ||
       hankoCleared ||
       settings.show_net_amount !== original.show_net_amount ||
+      settings.show_issue_date !== original.show_issue_date ||
+      settings.show_due_date !== original.show_due_date ||
       EDITABLE_KEYS.some((key) => settings[key] !== original[key]));
 
   /** 未保存のままタブを閉じようとしたら確認する（issue #110）。 */
@@ -113,6 +115,8 @@ export function SettingsPage() {
       bank_info: settings.bank_info,
       default_note: settings.default_note,
       show_net_amount: settings.show_net_amount,
+      show_issue_date: settings.show_issue_date,
+      show_due_date: settings.show_due_date,
     };
     if (logoData) body.logo_data_url = logoData;
     else if (logoCleared) body.logo_data_url = null;
@@ -253,7 +257,7 @@ export function SettingsPage() {
       </section>
 
       <section className="section">
-        <h2>金額の表示</h2>
+        <h2>帳票の表示</h2>
         <label className="check">
           <input
             type="checkbox"
@@ -265,8 +269,30 @@ export function SettingsPage() {
           />
           ご請求金額に税抜金額も並べて表示する
         </label>
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={settings.show_issue_date === 1}
+            onChange={(event) => {
+              setSettings({ ...settings, show_issue_date: event.target.checked ? 1 : 0 });
+              setMessage('');
+            }}
+          />
+          発行日を表示する
+        </label>
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={settings.show_due_date === 1}
+            onChange={(event) => {
+              setSettings({ ...settings, show_due_date: event.target.checked ? 1 : 0 });
+              setMessage('');
+            }}
+          />
+          支払期限を表示する
+        </label>
         <p className="hint">
-          オンのときは「¥110,000（税込）税抜 ¥100,000」のように併記します。オフなら税込だけを出します。
+          オフにすると、帳票（PDF・Excel）に発行日・支払期限の行を出しません。
           発行済みの PDF は発行時の内容のままなので、この設定を変えても変わりません。
         </p>
       </section>
