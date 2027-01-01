@@ -77,12 +77,12 @@ describe('reorderLines', () => {
 
 describe('sortLinesByTradedAt', () => {
   it('取引日時の早い順に並べ、未入力は末尾にする', () => {
-    const lines = [line('1', ''), line('2', '2026-12-31T14:30'), line('3', '2026-12-31T09:00'), line('4', '')];
+    const lines = [line('1', ''), line('2', '2026-12-31'), line('3', '2026-12-30'), line('4', '')];
     expect(sortLinesByTradedAt(lines).map((entry) => entry.quantity)).toEqual(['3', '2', '1', '4']);
   });
 
   it('同じ日時と未入力どうしは元の順を保つ', () => {
-    const lines = [line('1', '2026-12-31T09:00'), line('2', ''), line('3', '2026-12-31T09:00'), line('4', '')];
+    const lines = [line('1', '2026-12-31'), line('2', ''), line('3', '2026-12-31'), line('4', '')];
     expect(sortLinesByTradedAt(lines).map((entry) => entry.quantity)).toEqual(['1', '3', '2', '4']);
   });
 });

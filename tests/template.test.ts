@@ -61,14 +61,14 @@ describe('帳票の記載要件', () => {
   it('明細の先頭の列に取引日時を出す（未入力は空）', () => {
     const html = renderInvoiceHtml(
       invoice([
-        { item_id: null, traded_at: '2026-12-31T14:30', name: '作業', quantity_milli: 1000, unit: '式', unit_price: 1000, tax_rate: 10 },
+        { item_id: null, traded_at: '2026-12-31', name: '作業', quantity_milli: 1000, unit: '式', unit_price: 1000, tax_rate: 10 },
         { item_id: null, name: '送料', quantity_milli: 1000, unit: '回', unit_price: 800, tax_rate: 10 },
       ]),
       settings,
     );
     // 見出しの最初が取引日時、データ行の最初も取引日時。
     expect(html.indexOf('<th class="c-traded">取引日時</th>')).toBeLessThan(html.indexOf('<th class="c-no">No.</th>'));
-    expect(html).toContain('<td class="c-traded">2026/12/31 14:30</td>');
+    expect(html).toContain('<td class="c-traded">2026/12/31</td>');
     expect(html).toContain('<td class="c-traded"></td>');
   });
 

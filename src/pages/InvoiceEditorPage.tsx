@@ -843,7 +843,7 @@ export function InvoiceEditorPage({
                     >
                       <td className="c-traded" data-label="取引日時">
                         <input
-                          type="datetime-local"
+                          type="date"
                           className="cell-input"
                           value={line.traded_at}
                           title={line.traded_at}

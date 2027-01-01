@@ -25,16 +25,16 @@ describe('数値の読み取り（int）', () => {
 });
 
 describe('取引日時の正規化', () => {
-  it('YYYY-MM-DDTHH:mm と空文字を許す', () => {
+  it('YYYY-MM-DD と空文字を許す', () => {
     const lines = normalizeLines([
-      { traded_at: '2026-12-31T14:30', name: '作業', quantity_milli: 1000, unit_price: 1000, tax_rate: 10 },
+      { traded_at: '2026-12-31', name: '作業', quantity_milli: 1000, unit_price: 1000, tax_rate: 10 },
       { name: '送料', quantity_milli: 1000, unit_price: 100, tax_rate: 10 },
     ]);
-    expect(lines.map((line) => line.traded_at)).toEqual(['2026-12-31T14:30', '']);
+    expect(lines.map((line) => line.traded_at)).toEqual(['2026-12-31', '']);
   });
 
   it('形式や日付が正しくなければ 400 にする', () => {
-    const bad = ['2026-02-30T10:00', '2026-12-31 14:30', '2026-12-31T24:00', '<b>x</b>'];
+    const bad = ['2026-02-30', '2026-12-31 14:30', '2026-12-31T14:30', '<b>x</b>'];
     for (const traded_at of bad) {
       expect(() => normalizeLines([{ traded_at, name: '作業', quantity_milli: 1000, unit_price: 1000, tax_rate: 10 }])).toThrow(
         '取引日時が正しくありません',

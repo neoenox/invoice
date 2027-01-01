@@ -48,7 +48,7 @@ export interface Settings {
 export interface InvoiceLine {
   id?: number;
   item_id: number | null;
-  /** 取引日時（`YYYY-MM-DDTHH:mm`）。空は未入力。 */
+  /** 取引日（`YYYY-MM-DD`）。空は未入力。 */
   traded_at?: string;
   name: string;
   quantity_milli: number;

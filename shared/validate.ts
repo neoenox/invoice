@@ -154,12 +154,9 @@ export function isoDate(value: unknown, fallback: string): string {
   return text;
 }
 
-/** 取引日時は `YYYY-MM-DDTHH:mm`（datetime-local の値）。空は未入力として許す。 */
+/** 取引日は `YYYY-MM-DD`（date input の値）。空は未入力として許す。 */
 export function isValidTradedAt(text: string): boolean {
-  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(text);
-  if (!match) return false;
-  if (!isRealDate(`${match[1]}-${match[2]}-${match[3]}`)) return false;
-  return Number(match[4]) <= 23 && Number(match[5]) <= 59;
+  return isRealDate(text);
 }
 
 export function isHonorific(value: string): boolean {

@@ -75,11 +75,13 @@ export function formatDateJa(isoDate: string): string {
   return `${Number(match[1])}年${Number(match[2])}月${Number(match[3])}日`;
 }
 
-/** 取引日時(YYYY-MM-DDTHH:mm)を「2026/12/31 14:30」へ。タイムゾーン変換は行わない。 */
+/** 取引日(YYYY-MM-DD)を「2026/12/31」へ。旧データの `YYYY-MM-DDTHH:mm` も受け付ける。タイムゾーン変換は行わない。 */
 export function formatTradedAt(value: string): string {
-  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(value);
-  if (!match) return value;
-  return `${match[1]}/${match[2]}/${match[3]} ${match[4]}:${match[5]}`;
+  const dateTime = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(value);
+  if (dateTime) return `${dateTime[1]}/${dateTime[2]}/${dateTime[3]} ${dateTime[4]}:${dateTime[5]}`;
+  const date = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (date) return `${date[1]}/${date[2]}/${date[3]}`;
+  return value;
 }
 
 /**

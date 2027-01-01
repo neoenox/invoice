@@ -172,7 +172,7 @@ const SETTINGS: Settings = {
 };
 
 const LINES: InvoiceLine[] = [
-  { item_id: null, traded_at: '2026-12-31T14:30', name: '作業', quantity_milli: 2500, unit: '式', unit_price: 10000, tax_rate: 10 },
+  { item_id: null, traded_at: '2026-12-31', name: '作業', quantity_milli: 2500, unit: '式', unit_price: 10000, tax_rate: 10 },
   { item_id: null, name: '飲食料品', quantity_milli: 3000, unit: '個', unit_price: 500, tax_rate: 8 },
   { item_id: null, name: '送料', quantity_milli: 1000, unit: '回', unit_price: 800, tax_rate: 0, tax_category: '非課税' },
 ];
@@ -271,7 +271,7 @@ describe('invoiceXlsxSpec', () => {
       number('G14'),
       text('H14'),
       number('I14'),
-    ]).toEqual(['2026/12/31 14:30', 1, '作業', 2.5, '式', 10000, 25000, '10%', 27500]);
+    ]).toEqual(['2026/12/31', 1, '作業', 2.5, '式', 10000, 25000, '10%', 27500]);
     expect(text('H15')).toBe('8%※');
     expect(text('H16')).toBe('非課税');
     // 税込金額は行ごとに税額を出して足す（10%: 27500 / 8%: 1620 / 非課税: 800）。
