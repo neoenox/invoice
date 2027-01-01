@@ -75,6 +75,13 @@ export function formatDateJa(isoDate: string): string {
   return `${Number(match[1])}年${Number(match[2])}月${Number(match[3])}日`;
 }
 
+/** 取引日時(YYYY-MM-DDTHH:mm)を「2026/12/31 14:30」へ。タイムゾーン変換は行わない。 */
+export function formatTradedAt(value: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(value);
+  if (!match) return value;
+  return `${match[1]}/${match[2]}/${match[3]} ${match[4]}:${match[5]}`;
+}
+
 /**
  * 日本時間（Asia/Tokyo）の `YYYY-MM-DD`。
  *

@@ -4,6 +4,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type DragEvent as ReactDragEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
 } from 'react';
@@ -14,7 +15,17 @@ import { api } from '../api';
 import { downloadBlob } from '../download';
 import { SaveQueue } from '../save-queue';
 import { PreviewPane } from '../components/PreviewPane';
-import { draftTotals, emptyLine, invalidQuantityLines, toDraft, toPayload, type Draft, type DraftLine } from '../draft';
+import {
+  draftTotals,
+  emptyLine,
+  invalidQuantityLines,
+  reorderLines,
+  sortLinesByTradedAt,
+  toDraft,
+  toPayload,
+  type Draft,
+  type DraftLine,
+} from '../draft';
 
 const HONORIFICS = ['御中', '様'];
 const TAX_RATES = [10, 8, 0];
@@ -27,6 +38,8 @@ function taxRateOptionLabel(rate: number): string {
 }
 /** 入力/プレビューの並び順（←→ と Home / End の移動先に使う）。 */
 const PANES = ['form', 'preview'] as const;
+/** 明細の入力欄の種類（Enter での移動先とフォーカスに使う）。 */
+type LineField = 'traded_at' | 'name' | 'quantity' | 'unit' | 'unit_price';
 type Pane = (typeof PANES)[number];
 /** ダイアログ内で Tab 移動の対象になる要素（無効化されたものは除く）。 */
 const FOCUSABLE =
@@ -82,6 +95,10 @@ export function InvoiceEditorPage({
   const previewTabRef = useRef<HTMLButtonElement>(null);
   /** スマホ幅で「入力」と「プレビュー」を切り替える（PCでは常に両方表示）。 */
   const [pane, setPane] = useState<Pane>('form');
+  /** ドラッグ中の行（0 始まり）。ドラッグしていないときは null。 */
+  const [dragIndex, setDragIndex] = useState<number | null>(null);
+  /** ドロップ先の行（0 始まり）。離したらその位置へ移動する。 */
+  const [dropIndex, setDropIndex] = useState<number | null>(null);
   const skipSave = useRef(true);
   const draftRef = useRef<Draft | null>(null);
   draftRef.current = draft;
@@ -356,15 +373,56 @@ export function InvoiceEditorPage({
       if (!current) return current;
       const target = index + offset;
       if (target < 0 || target >= current.lines.length) return current;
-      const lines = [...current.lines];
-      const [moved] = lines.splice(index, 1);
-      lines.splice(target, 0, moved!);
-      return { ...current, lines };
+      return { ...current, lines: reorderLines(current.lines, index, target) };
     });
   };
 
+  /** 取引日時が早い順に並べ替える（未入力の行は末尾）。 */
+  const sortByTradedAt = () => {
+    setDraft((current) => (current ? { ...current, lines: sortLinesByTradedAt(current.lines) } : current));
+  };
+
+  const moveLineTo = (from: number, to: number) => {
+    setDraft((current) => {
+      if (!current) return current;
+      const lines = reorderLines(current.lines, from, to);
+      return lines === current.lines ? current : { ...current, lines };
+    });
+  };
+
+  const endDrag = () => {
+    setDragIndex(null);
+    setDropIndex(null);
+  };
+
+  /** ドラッグの開始（並べ替えのつまみ）。発行済みは動かさない。 */
+  const onDragStartLine = (index: number) => (event: ReactDragEvent<HTMLElement>) => {
+    if (isIssued) {
+      event.preventDefault();
+      return;
+    }
+    setDragIndex(index);
+    event.dataTransfer.effectAllowed = 'move';
+    // Firefox はデータを入れないとドラッグを始めない。
+    event.dataTransfer.setData('text/plain', String(index));
+  };
+
+  const onDragOverLine = (index: number) => (event: ReactDragEvent<HTMLTableRowElement>) => {
+    if (dragIndex === null) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'move';
+    if (dropIndex !== index) setDropIndex(index);
+  };
+
+  const onDropLine = (index: number) => (event: ReactDragEvent<HTMLTableRowElement>) => {
+    if (dragIndex === null) return;
+    event.preventDefault();
+    moveLineTo(dragIndex, index);
+    endDrag();
+  };
+
   /** 指定した行・項目の入力へフォーカスする（追加・削除・Enter 移動用）。 */
-  const focusLine = (index: number, field: 'name' | 'quantity' | 'unit' | 'unit_price') => {
+  const focusLine = (index: number, field: LineField) => {
     requestAnimationFrame(() => {
       document.querySelector<HTMLElement>(`[data-line="${index}"][data-field="${field}"]`)?.focus();
     });
@@ -404,8 +462,8 @@ export function InvoiceEditorPage({
   };
 
   /** Enter で次の入力欄へ。最後の単価なら次の行の品目、次の行が無ければ行を追加する。 */
-  const advanceLine = (index: number, field: 'name' | 'quantity' | 'unit' | 'unit_price') => {
-    const order = ['name', 'quantity', 'unit', 'unit_price'] as const;
+  const advanceLine = (index: number, field: LineField) => {
+    const order = ['traded_at', 'name', 'quantity', 'unit', 'unit_price'] as const;
     const position = order.indexOf(field);
     if (position < order.length - 1) {
       focusLine(index, order[position + 1]!);
@@ -418,7 +476,7 @@ export function InvoiceEditorPage({
     addLine();
   };
 
-  const onEnter = (index: number, field: 'name' | 'quantity' | 'unit' | 'unit_price') =>
+  const onEnter = (index: number, field: LineField) =>
     (event: ReactKeyboardEvent<HTMLElement>) => {
       if (event.key !== 'Enter') return;
       event.preventDefault();
@@ -730,15 +788,26 @@ export function InvoiceEditorPage({
           <section className="section">
             <div className="section-head">
               <h2>明細</h2>
-              <button
-                type="button"
-                className="btn btn-small"
-                onClick={addLine}
-                disabled={atLineLimit}
-                title={atLineLimit ? `明細は${MAX_LINES}行までです` : undefined}
-              >
-                ＋ 行を追加
-              </button>
+              <div className="section-actions">
+                <button
+                  type="button"
+                  className="btn btn-small"
+                  onClick={sortByTradedAt}
+                  disabled={draft.lines.length < 2}
+                  title="取引日時が早い順に並べ替えます（未入力は末尾）"
+                >
+                  取引日時順に並べ替え
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-small"
+                  onClick={addLine}
+                  disabled={atLineLimit}
+                  title={atLineLimit ? `明細は${MAX_LINES}行までです` : undefined}
+                >
+                  ＋ 行を追加
+                </button>
+              </div>
             </div>
             <datalist id="item-options">
               {items.map((item) => (
@@ -749,6 +818,7 @@ export function InvoiceEditorPage({
             <table className="lines-input">
               <thead>
                 <tr>
+                  <th className="c-traded">取引日時</th>
                   <th className="c-name">品目</th>
                   <th className="c-qty">数量</th>
                   <th className="c-unit">単位</th>
@@ -763,7 +833,26 @@ export function InvoiceEditorPage({
                   const quantity = parseQuantity(line.quantity);
                   const amount = lineAmount(quantity ?? 0, Number(line.unit_price) || 0);
                   return (
-                    <tr key={line.key}>
+                    <tr
+                      key={line.key}
+                      className={
+                        dragIndex === index ? 'dragging' : dragIndex !== null && dropIndex === index ? 'drop-target' : undefined
+                      }
+                      onDragOver={onDragOverLine(index)}
+                      onDrop={onDropLine(index)}
+                    >
+                      <td className="c-traded" data-label="取引日時">
+                        <input
+                          type="datetime-local"
+                          className="cell-input"
+                          value={line.traded_at}
+                          title={line.traded_at}
+                          data-line={index}
+                          data-field="traded_at"
+                          onKeyDown={onEnter(index, 'traded_at')}
+                          onChange={(event) => updateLine(index, { traded_at: event.target.value })}
+                        />
+                      </td>
                       <td className="c-name" data-label="品目">
                         <input
                           className="cell-input"
@@ -852,6 +941,17 @@ export function InvoiceEditorPage({
                       <td className="c-ops" data-label="操作">
                         <button
                           type="button"
+                          className="icon-btn drag-handle"
+                          draggable
+                          title="ドラッグで並べ替え"
+                          aria-label={`${index + 1}行目をドラッグで並べ替え`}
+                          onDragStart={onDragStartLine(index)}
+                          onDragEnd={endDrag}
+                        >
+                          <span aria-hidden="true">⠿</span>
+                        </button>
+                        <button
+                          type="button"
                           className="icon-btn"
                           title="上へ"
                           aria-label={`${index + 1}行目を上へ移動`}
@@ -893,7 +993,7 @@ export function InvoiceEditorPage({
                 })}
                 {!draft.lines.length && (
                   <tr>
-                    <td colSpan={7} className="empty">
+                    <td colSpan={8} className="empty">
                       行がありません
                     </td>
                   </tr>

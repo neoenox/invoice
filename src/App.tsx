@@ -8,6 +8,7 @@ import { InvoiceEditorPage } from './pages/InvoiceEditorPage';
 import { InvoiceListPage } from './pages/InvoiceListPage';
 import { ItemsPage } from './pages/ItemsPage';
 import { SettingsPage } from './pages/SettingsPage';
+import { PasswordPage } from './pages/PasswordPage';
 import { PendingPage } from './pages/PendingPage';
 import { SignInPage } from './pages/SignInPage';
 import { SignUpPage } from './pages/SignUpPage';
@@ -178,6 +179,7 @@ export function App() {
         {route.name === 'items' && <ItemsPage />}
         {route.name === 'settings' && <SettingsPage />}
         {route.name === 'account' && <AccountPage />}
+        {route.name === 'password' && <PasswordPage />}
       </main>
     </div>
   );

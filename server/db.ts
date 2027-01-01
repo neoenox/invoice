@@ -63,6 +63,7 @@ CREATE TABLE IF NOT EXISTS invoice_lines (
   invoice_id INTEGER NOT NULL REFERENCES invoices(id) ON DELETE CASCADE,
   position INTEGER NOT NULL,
   item_id INTEGER,
+  traded_at TEXT NOT NULL DEFAULT '',
   name TEXT NOT NULL DEFAULT '',
   quantity_milli INTEGER NOT NULL DEFAULT 0,
   unit TEXT NOT NULL DEFAULT '',
@@ -95,6 +96,9 @@ function addMissingColumns(db: DatabaseSync): void {
   const lineColumns = db.prepare('PRAGMA table_info(invoice_lines)').all() as { name: string }[];
   if (!lineColumns.some((entry) => entry.name === 'tax_category')) {
     db.exec("ALTER TABLE invoice_lines ADD COLUMN tax_category TEXT NOT NULL DEFAULT ''");
+  }
+  if (!lineColumns.some((entry) => entry.name === 'traded_at')) {
+    db.exec("ALTER TABLE invoice_lines ADD COLUMN traded_at TEXT NOT NULL DEFAULT ''");
   }
   const itemColumns = db.prepare('PRAGMA table_info(items)').all() as { name: string }[];
   if (!itemColumns.some((entry) => entry.name === 'tax_category')) {

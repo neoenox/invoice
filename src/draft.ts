@@ -4,6 +4,8 @@ import type { CustomerSnapshot, Invoice, InvoiceInput } from '../shared/types';
 export interface DraftLine {
   key: string;
   item_id: number | null;
+  /** 取引日時（`YYYY-MM-DDTHH:mm`）。空は未入力。 */
+  traded_at: string;
   name: string;
   quantity: string;
   unit: string;
@@ -27,6 +29,7 @@ export function emptyLine(): DraftLine {
   return {
     key: crypto.randomUUID(),
     item_id: null,
+    traded_at: '',
     name: '',
     quantity: '1',
     unit: '',
@@ -47,6 +50,7 @@ export function toDraft(invoice: Invoice): Draft {
     lines: invoice.lines.map((line) => ({
       key: crypto.randomUUID(),
       item_id: line.item_id,
+      traded_at: line.traded_at ?? '',
       name: line.name,
       quantity: formatQuantity(line.quantity_milli),
       unit: line.unit,
@@ -67,6 +71,7 @@ export function toPayload(draft: Draft): InvoiceInput {
     note: draft.note,
     lines: draft.lines.map((line) => ({
       item_id: line.item_id,
+      traded_at: line.traded_at,
       name: line.name,
       // 不正な数量は invalidQuantityLines() 側で保存自体を止めるので、ここでは 0 に落とすだけにする。
       quantity_milli: parseQuantity(line.quantity) ?? 0,
@@ -77,6 +82,30 @@ export function toPayload(draft: Draft): InvoiceInput {
       tax_category: line.tax_rate === 0 ? line.tax_category : '',
     })),
   };
+}
+
+/** 明細の行を from から to へ移動した新しい配列を返す（並べ替え用。範囲外は同じ配列を返す）。 */
+export function reorderLines<T>(lines: T[], from: number, to: number): T[] {
+  if (from === to || from < 0 || to < 0 || from >= lines.length || to >= lines.length) return lines;
+  const next = [...lines];
+  const [moved] = next.splice(from, 1);
+  next.splice(to, 0, moved!);
+  return next;
+}
+
+/** 取引日時が早い順に並べる。未入力は末尾に置き、同じ日時は元の順を保つ。 */
+export function sortLinesByTradedAt<T extends { traded_at: string }>(lines: T[]): T[] {
+  return lines
+    .map((line, index) => ({ line, index }))
+    .sort((a, b) => {
+      const at = a.line.traded_at;
+      const bt = b.line.traded_at;
+      if (at === bt) return a.index - b.index;
+      if (!at) return 1;
+      if (!bt) return -1;
+      return at < bt ? -1 : 1;
+    })
+    .map((entry) => entry.line);
 }
 
 /** 数量が数値として読めない行の index（0 始まり）。保存や PDF 出力を止める判定に使う。 */

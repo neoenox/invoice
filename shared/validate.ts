@@ -154,6 +154,14 @@ export function isoDate(value: unknown, fallback: string): string {
   return text;
 }
 
+/** 取引日時は `YYYY-MM-DDTHH:mm`（datetime-local の値）。空は未入力として許す。 */
+export function isValidTradedAt(text: string): boolean {
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(text);
+  if (!match) return false;
+  if (!isRealDate(`${match[1]}-${match[2]}-${match[3]}`)) return false;
+  return Number(match[4]) <= 23 && Number(match[5]) <= 59;
+}
+
 export function isHonorific(value: string): boolean {
   return (HONORIFICS as readonly string[]).includes(value);
 }
@@ -238,8 +246,13 @@ export function normalizeLines(raw: unknown): InvoiceLine[] {
     if (unitPrice > MAX_UNIT_PRICE) throw new HttpError(400, '単価が大きすぎます');
     if (quantityMilli * unitPrice > MAX_LINE_AMOUNT * 1000) throw new HttpError(400, '明細の金額が大きすぎます');
     const category = str(line.tax_category, 10);
+    const tradedAt = str(line.traded_at, 16).trim();
+    if (tradedAt && !isValidTradedAt(tradedAt)) {
+      throw new HttpError(400, `取引日時が正しくありません: ${tradedAt}`);
+    }
     return {
       item_id: line.item_id == null ? null : int(line.item_id),
+      traded_at: tradedAt,
       name: str(line.name, MAX_ITEM_NAME),
       quantity_milli: quantityMilli,
       unit: str(line.unit, MAX_ITEM_UNIT),

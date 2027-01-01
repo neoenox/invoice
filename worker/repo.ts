@@ -41,6 +41,7 @@ interface LineRow {
   id: number;
   invoice_id: number;
   item_id: number | null;
+  traded_at: string | null;
   name: string;
   quantity_milli: number;
   unit: string;
@@ -384,6 +385,7 @@ function toLine(row: LineRow): InvoiceLine {
   return {
     id: row.id,
     item_id: row.item_id,
+    traded_at: row.traded_at ?? '',
     name: row.name,
     quantity_milli: row.quantity_milli,
     unit: row.unit,
@@ -473,14 +475,15 @@ function applied(result: D1Result | undefined): boolean {
 
 function insertLines(db: D1Database, invoiceId: number, lines: InvoiceLine[], guard?: Guard) {
   const statement = db.prepare(
-    `INSERT INTO invoice_lines (invoice_id, position, item_id, name, quantity_milli, unit, unit_price, tax_rate, tax_category)
-     ${guard ? `SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (${guard.sql})` : 'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'}`,
+    `INSERT INTO invoice_lines (invoice_id, position, item_id, traded_at, name, quantity_milli, unit, unit_price, tax_rate, tax_category)
+     ${guard ? `SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (${guard.sql})` : 'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'}`,
   );
   return lines.map((line, index) =>
     statement.bind(
       invoiceId,
       index,
       line.item_id,
+      line.traded_at ?? '',
       line.name,
       line.quantity_milli,
       line.unit,
@@ -501,14 +504,15 @@ function insertLines(db: D1Database, invoiceId: number, lines: InvoiceLine[], gu
  */
 function insertLinesForLatest(db: D1Database, owner: number, lines: InvoiceLine[]) {
   const statement = db.prepare(
-    `INSERT INTO invoice_lines (invoice_id, position, item_id, name, quantity_milli, unit, unit_price, tax_rate, tax_category)
-     SELECT (SELECT MAX(id) FROM invoices WHERE owner_id = ?), ?, ?, ?, ?, ?, ?, ?, ?`,
+    `INSERT INTO invoice_lines (invoice_id, position, item_id, traded_at, name, quantity_milli, unit, unit_price, tax_rate, tax_category)
+     SELECT (SELECT MAX(id) FROM invoices WHERE owner_id = ?), ?, ?, ?, ?, ?, ?, ?, ?, ?`,
   );
   return lines.map((line, index) =>
     statement.bind(
       owner,
       index,
       line.item_id,
+      line.traded_at ?? '',
       line.name,
       line.quantity_milli,
       line.unit,
@@ -1268,6 +1272,7 @@ function invoiceContent(input: InvoiceInput): string {
     input.note,
     input.lines.map((line) => [
       line.item_id ?? null,
+      line.traded_at ?? '',
       line.name,
       line.quantity_milli,
       line.unit,

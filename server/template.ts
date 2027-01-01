@@ -1,4 +1,4 @@
-import { computeTotals, formatDateJa, formatMoney, formatQuantity, lineAmount, lineTaxIncluded } from '../shared/calc';
+import { computeTotals, formatDateJa, formatMoney, formatQuantity, formatTradedAt, lineAmount, lineTaxIncluded } from '../shared/calc';
 import type { InvoiceInput, InvoiceLine, Settings } from '../shared/types';
 
 function esc(value: string): string {
@@ -39,6 +39,7 @@ export function renderInvoiceHtml(invoice: InvoiceInput, settings: Settings, opt
         .map((line, index) => {
           const amount = lineAmount(line.quantity_milli, line.unit_price);
           return `<tr>
+      <td class="c-traded">${esc(formatTradedAt(line.traded_at ?? ''))}</td>
       <td class="c-no">${index + 1}</td>
       <td class="c-name">${esc(line.name)}</td>
       <td class="c-num">${formatQuantity(line.quantity_milli)}</td>
@@ -50,7 +51,7 @@ export function renderInvoiceHtml(invoice: InvoiceInput, settings: Settings, opt
     </tr>`;
         })
         .join('\n')
-    : `<tr><td colspan="8" class="empty">明細が未入力です</td></tr>`;
+    : `<tr><td colspan="9" class="empty">明細が未入力です</td></tr>`;
 
   // 適格請求書は「税率ごとに区分して合計した対価の額」と「その税額」の両方が要る
   // （消費税法第57条の4第1項第4号。issue #118）。税率ごとに対価額 → 税額の順で並べる。
@@ -153,6 +154,7 @@ export function renderInvoiceHtml(invoice: InvoiceInput, settings: Settings, opt
   table.lines tr { break-inside: avoid; }
   table.lines tbody tr:nth-child(even) td { background: #fafbfc; }
   .c-no { width: 8mm; text-align: right; color: #7a828c; }
+  .c-traded { width: 27mm; white-space: nowrap; color: #3d4652; font-size: 10.5px; font-variant-numeric: tabular-nums; }
   .c-name { width: auto; }
   .c-num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
   .c-unit { width: 14mm; text-align: center; color: #3d4652; }
@@ -216,6 +218,7 @@ export function renderInvoiceHtml(invoice: InvoiceInput, settings: Settings, opt
   <table class="lines">
     <thead>
       <tr>
+        <th class="c-traded">取引日時</th>
         <th class="c-no">No.</th>
         <th class="c-name">品目</th>
         <th class="c-num">数量</th>

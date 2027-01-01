@@ -398,7 +398,7 @@ describe('スマホ表示（390×844・実ブラウザ）', () => {
     const labels = await page.$$eval('table.lines-input tbody tr:first-child td', (cells) =>
       cells.map((cell) => cell.getAttribute('data-label')),
     );
-    expect(labels).toEqual(['品目', '数量', '単位', '単価', '金額', '税率', '操作']);
+    expect(labels).toEqual(['取引日時', '品目', '数量', '単位', '単価', '金額', '税率', '操作']);
 
     const inputHeight = await page.$eval('.c-qty .cell-input', (element) => element.getBoundingClientRect().height);
     expect(inputHeight).toBeGreaterThanOrEqual(40);
@@ -409,7 +409,7 @@ describe('スマホ表示（390×844・実ブラウザ）', () => {
         return Math.min(rect.width, rect.height);
       }),
     );
-    expect(buttonSizes.length).toBe(4);
+    expect(buttonSizes.length).toBe(5);
     expect(Math.min(...buttonSizes)).toBeGreaterThanOrEqual(44);
 
     await page.close();
@@ -693,17 +693,19 @@ describe('キーボードと読み上げ（実ブラウザ）', () => {
     const labels = await page.$$eval('table.lines-input tbody tr:first-child td.c-ops button', (elements) =>
       elements.map((element) => element.getAttribute('aria-label') ?? ''),
     );
-    expect(labels).toHaveLength(4);
+    expect(labels).toHaveLength(5);
     expect(labels[0]).toContain('1行目');
-    expect(labels[0]).toContain('上へ移動');
+    expect(labels[0]).toContain('ドラッグ');
+    expect(labels[1]).toContain('1行目');
+    expect(labels[1]).toContain('上へ移動');
+    expect(labels[4]).toContain('1行目');
+    expect(labels[4]).toContain('削除');
     expect(labels[3]).toContain('1行目');
-    expect(labels[3]).toContain('削除');
-    expect(labels[2]).toContain('1行目');
-    expect(labels[2]).toContain('複製');
+    expect(labels[3]).toContain('複製');
 
     // アイコンだけでは分からないので、複製は文字ラベル付きで広い。
     const duplicate = await page.$eval(
-      'table.lines-input tbody tr:first-child td.c-ops button:nth-child(3)',
+      'table.lines-input tbody tr:first-child td.c-ops button:nth-child(4)',
       (element) => ({
         text: element.textContent ?? '',
         width: (element as HTMLElement).getBoundingClientRect().width,
