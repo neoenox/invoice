@@ -13,6 +13,8 @@ CREATE TABLE IF NOT EXISTS settings (
   bank_info TEXT NOT NULL DEFAULT '',
   default_note TEXT NOT NULL DEFAULT '',
   show_net_amount INTEGER NOT NULL DEFAULT 0,
+  show_issue_date INTEGER NOT NULL DEFAULT 1,
+  show_due_date INTEGER NOT NULL DEFAULT 1,
   logo_file TEXT,
   hanko_file TEXT
 );
@@ -126,6 +128,12 @@ function addMissingColumns(db: DatabaseSync): void {
   const settingsColumns = db.prepare('PRAGMA table_info(settings)').all() as { name: string }[];
   if (!settingsColumns.some((entry) => entry.name === 'show_net_amount')) {
     db.exec('ALTER TABLE settings ADD COLUMN show_net_amount INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!settingsColumns.some((entry) => entry.name === 'show_issue_date')) {
+    db.exec('ALTER TABLE settings ADD COLUMN show_issue_date INTEGER NOT NULL DEFAULT 1');
+  }
+  if (!settingsColumns.some((entry) => entry.name === 'show_due_date')) {
+    db.exec('ALTER TABLE settings ADD COLUMN show_due_date INTEGER NOT NULL DEFAULT 1');
   }
 }
 

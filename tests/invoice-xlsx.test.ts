@@ -165,6 +165,8 @@ const SETTINGS: Settings = {
   bank_info: 'みずほ銀行 本店 普通 1234567',
   default_note: '',
   show_net_amount: 0,
+  show_issue_date: 1,
+  show_due_date: 1,
   logo_file: null,
   hanko_file: null,
 };

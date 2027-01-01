@@ -661,6 +661,8 @@ app.put('/api/settings', async (c) => {
     bank_info: str(body.bank_info, 1000),
     default_note: str(body.default_note, 2000),
     show_net_amount: flag(body.show_net_amount),
+    show_issue_date: flag(body.show_issue_date),
+    show_due_date: flag(body.show_due_date),
   };
 
   const owner = (await accountUserId(c))!;

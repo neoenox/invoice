@@ -57,6 +57,8 @@ export function getSettings(db: DatabaseSync): Settings {
     bank_info: row.bank_info,
     default_note: row.default_note,
     show_net_amount: row.show_net_amount ?? 0,
+    show_issue_date: row.show_issue_date ?? 1,
+    show_due_date: row.show_due_date ?? 1,
     logo_file: row.logo_file ?? null,
     hanko_file: row.hanko_file ?? null,
   };
@@ -71,6 +73,8 @@ const SETTINGS_COLUMNS = [
   'bank_info',
   'default_note',
   'show_net_amount',
+  'show_issue_date',
+  'show_due_date',
   'logo_file',
   'hanko_file',
 ] as const;
@@ -197,6 +201,9 @@ function parseIssuedSettings(raw: string | null | undefined): Settings | null {
       bank_info: typeof parsed.bank_info === 'string' ? parsed.bank_info : '',
       default_note: typeof parsed.default_note === 'string' ? parsed.default_note : '',
       show_net_amount: parsed.show_net_amount === 1 ? 1 : 0,
+      // スナップショットに無い旧データは、これまでどおり表示する。
+      show_issue_date: parsed.show_issue_date === 0 ? 0 : 1,
+      show_due_date: parsed.show_due_date === 0 ? 0 : 1,
       logo_file: parsed.logo_file ?? null,
       hanko_file: parsed.hanko_file ?? null,
     };
