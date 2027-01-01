@@ -1,17 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api, type AppUser, type UserRole } from '../api';
 import { AuditSection } from '../components/AuditSection';
-import { PasswordField } from '../components/PasswordField';
 
 export function AccountPage() {
   const [email, setEmail] = useState('');
   const [role, setRole] = useState<UserRole>('user');
-  const [current, setCurrent] = useState('');
-  const [next, setNext] = useState('');
-  const [confirm, setConfirm] = useState('');
   const [error, setError] = useState('');
-  const [message, setMessage] = useState('');
-  const [saving, setSaving] = useState(false);
 
   const [users, setUsers] = useState<AppUser[]>([]);
   const [me, setMe] = useState<number | null>(null);
@@ -41,28 +35,6 @@ export function AccountPage() {
       .catch((cause: Error) => setError(cause.message));
     void loadUsers();
   }, [loadUsers]);
-
-  const submit = async (event: React.FormEvent) => {
-    event.preventDefault();
-    setError('');
-    setMessage('');
-    if (next !== confirm) {
-      setError('確認用パスワードが一致しません');
-      return;
-    }
-    setSaving(true);
-    try {
-      await api.changePassword(current, next);
-      setCurrent('');
-      setNext('');
-      setConfirm('');
-      setMessage('パスワードを変更しました');
-    } catch (cause) {
-      setError((cause as Error).message);
-    } finally {
-      setSaving(false);
-    }
-  };
 
   const approve = async (user: AppUser, asAdmin = false) => {
     setUserError('');
@@ -110,6 +82,7 @@ export function AccountPage() {
             ? '（ユーザーの承認・削除、会社情報の変更ができます）'
             : '（請求書の作成・編集ができます）'}
         </p>
+        {error ? <p className="error">{error}</p> : null}
         <div className="form-actions">
           <button
             type="button"
@@ -125,40 +98,12 @@ export function AccountPage() {
       </section>
 
       <section className="card">
-        <h2 className="card-title">パスワードの変更</h2>
-        <form onSubmit={submit}>
-          <PasswordField
-            id="current"
-            label="現在のパスワード"
-            autoComplete="current-password"
-            value={current}
-            onChange={setCurrent}
-          />
-          <PasswordField
-            id="next"
-            label="新しいパスワード"
-            autoComplete="new-password"
-            minLength={12}
-            value={next}
-            onChange={setNext}
-            hint="12文字以上。メールアドレスを含むものは使えません。"
-          />
-          <PasswordField
-            id="confirm"
-            label="新しいパスワード（確認）"
-            autoComplete="new-password"
-            minLength={12}
-            value={confirm}
-            onChange={setConfirm}
-          />
-          {error ? <p className="error">{error}</p> : null}
-          {message ? <p className="ok">{message}</p> : null}
-          <div className="form-actions">
-            <button type="submit" className="btn btn-primary" disabled={saving}>
-              {saving ? '変更中…' : '変更する'}
-            </button>
-          </div>
-        </form>
+        <h2 className="card-title">パスワード</h2>
+        <div className="form-actions">
+          <a className="btn" href="#/password">
+            パスワードを変更する
+          </a>
+        </div>
       </section>
 
       {isAdmin ? (

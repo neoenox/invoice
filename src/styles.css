@@ -415,6 +415,10 @@ select.input {
     transform 0.05s ease;
 }
 
+a.btn {
+  text-decoration: none;
+}
+
 .btn:hover:not(:disabled) {
   background: #f7f9fc;
   border-color: var(--line-strong);
@@ -653,6 +657,12 @@ select.input {
   gap: 12px;
 }
 
+.section-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .input-inline {
   width: 220px;
   height: 28px;
@@ -784,6 +794,10 @@ button.back {
   vertical-align: middle;
 }
 
+.lines-input .c-traded {
+  width: 156px;
+}
+
 .lines-input .c-qty {
   width: 62px;
 }
@@ -808,9 +822,26 @@ button.back {
 }
 
 .lines-input .c-ops {
-  width: 118px;
+  width: 140px;
   text-align: right;
   white-space: nowrap;
+}
+
+.lines-input .drag-handle {
+  cursor: grab;
+  letter-spacing: -1px;
+}
+
+.lines-input .drag-handle:active {
+  cursor: grabbing;
+}
+
+.lines-input tr.dragging {
+  opacity: 0.4;
+}
+
+.lines-input tr.drop-target td {
+  background: var(--accent-soft);
 }
 
 .cell-input {
@@ -1370,6 +1401,7 @@ button.back {
   }
 
   /* デスクトップ用の列幅はカードでは邪魔になるので解除する。 */
+  .lines-input .c-traded,
   .lines-input .c-qty,
   .lines-input .c-unit,
   .lines-input .c-price,
